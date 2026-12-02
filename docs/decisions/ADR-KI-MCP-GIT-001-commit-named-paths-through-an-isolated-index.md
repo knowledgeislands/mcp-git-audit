@@ -1,10 +1,10 @@
 ---
-id: ADR-KI-MCP-GIT-001
+ki-id: ADR-KI-MCP-GIT-001
 title: 'Commit named paths through an isolated index'
 date: 2026-10-04
-status: current
-decision_type: architecture
-decision_type_url: https://knowledgeislands.info/specifications/decision-records/adr
+ki-status: current
+ki-decision-type: architecture
+ki-decision-type-url: https://knowledgeislands.info/specifications/decision-records/adr
 ---
 
 # ADR-KI-MCP-GIT-001: Commit named paths through an isolated index

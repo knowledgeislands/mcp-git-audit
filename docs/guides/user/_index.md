@@ -2,7 +2,7 @@
 
 For anyone running this server against their own repositories through an MCP client — installing it, telling it which directories it may look at, asking it what the tree looks like, and deciding whether it may change anything.
 
-Changing the server's code is a different job and lives in [the developer guides](../developer/README.md).
+Changing the server's code is a different job and lives in [the developer guides](../developer/_index.md).
 
 ## Contents
 

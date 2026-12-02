@@ -6,8 +6,8 @@ Practical instructions for `mcp-git-audit` — an MCP server that reports branch
 
 Guides are grouped by the job of the person reading them.
 
-- [User guides](user/README.md) — for anyone pointing this server at their own repositories through an MCP client: installing it, choosing which directories it may read, running an audit, deciding whether to let it write, and getting unstuck.
-- [Developer guides](developer/README.md) — for anyone changing the code: how the layers fit together, the invariants every change has to preserve, and the local loop and gates.
+- [User guides](user/_index.md) — for anyone pointing this server at their own repositories through an MCP client: installing it, choosing which directories it may read, running an audit, deciding whether to let it write, and getting unstuck.
+- [Developer guides](developer/_index.md) — for anyone changing the code: how the layers fit together, the invariants every change has to preserve, and the local loop and gates.
 
 There is no separate operator audience, and that is deliberate. This server is a stdio process the client launches on demand: no account, no daemon, no credential to rotate, no state between calls beyond an optional audit log. The person who decides which directories it may reach is the same person who then asks it a question, so those decisions live in the user guides that need them rather than in an operator tier nobody would be reading.
 

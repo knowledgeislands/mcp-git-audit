@@ -2,7 +2,7 @@
 
 For anyone changing the code in this repository — adding a tool, tightening a validator, extending a result shape, or reviewing someone who did.
 
-Running the server against your own repositories is a different job and lives in [the user guides](../user/README.md). Read [Auditing repositories](../user/auditing-repositories.md) first if you have never used the server: the code is much easier to reason about once you have watched it walk a tree.
+Running the server against your own repositories is a different job and lives in [the user guides](../user/_index.md). Read [Auditing repositories](../user/auditing-repositories.md) first if you have never used the server: the code is much easier to reason about once you have watched it walk a tree.
 
 ## Contents
 
