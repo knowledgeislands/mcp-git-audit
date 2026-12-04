@@ -78,6 +78,7 @@ adapter = "roadmap"
 components = [
   "tool-surface",
 ]
+project_required = true
 
 [skills.ki-work-roadmap.areas]
 FND = "Engineering foundations"
