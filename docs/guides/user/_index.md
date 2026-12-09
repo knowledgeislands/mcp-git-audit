@@ -9,6 +9,7 @@ Changing the server's code is a different job and lives in [the developer guides
 - [Installing the server](installing-the-server.md) — installing from the published package or from source, wiring it into Claude Desktop, Claude Code, or mcporter, choosing safe roots, and confirming the connection works.
 - [Auditing repositories](auditing-repositories.md) — the scan-then-audit pipeline, why a scan result is worth holding on to, and reading the history and diff of a single repository.
 - [Granting write access](granting-write-access.md) — what each access level unlocks, why `dry_run` is a separate safeguard from visibility, how force-push is gated, and what the audit log records.
+- [Sweeping an estate](sweeping-an-estate.md) — the model-free sync round: fetch, fast-forward, push what is not held, and a report whose exit status says what needs a person.
 - [Troubleshooting](troubleshooting.md) — the failures this server actually produces, what each one means, and how to recover.
 
 ## What you own

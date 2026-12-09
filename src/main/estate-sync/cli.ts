@@ -1,0 +1,163 @@
+import * as os from 'node:os'
+import * as path from 'node:path'
+import { expandHome } from '../../utils/paths.js'
+import { loadSyncConfig } from './config.js'
+import { readLocalOnly } from './registry.js'
+import { discoverRepos, type SweepReport, sweepEstate } from './sweep.js'
+
+export const USAGE = `Usage: estate-sync [options]
+
+Sweep the estate's Git repositories: fetch, fast-forward main, push what is not
+held, and report level / ahead / behind / dirty. Never forces, never skips hooks,
+never stashes, rebases or resets, never pushes a local_only repository.
+
+Options:
+  --dry-run          change nothing: no fast-forward, no push (fetch still runs)
+  --no-fetch         do not fetch either (offline run; counts may be stale)
+  --json             print the report as one JSON document (default: a summary)
+  --config <file>    allow-list and hold list (default ~/.config/ki/sync-holds.json)
+  --registry <file>  KI registry (default ~/.local/state/ki/registry.toml)
+  --root <dir[:depth]>  replace the configured roots (repeatable; depth default 3)
+  --repo <dir>       add one repository outright (repeatable)
+  --hold <name=reason>  hold one repository's push for this run (repeatable)
+  --jobs <n>         repositories handled at once (default 6)
+  -h, --help         show this help
+
+Exit status: 0 all level, 10 divergence, 11 failed hook or push, 12 held push,
+13 fetch failed or repository unreadable, 1 internal error, 2 usage error.
+`
+
+export interface CliArgs {
+  dryRun: boolean
+  fetch: boolean
+  json: boolean
+  config: string
+  registry: string
+  roots: { path: string; depth: number }[]
+  repos: string[]
+  holds: { match: string; reason: string }[]
+  jobs: number
+  help: boolean
+}
+
+export class UsageError extends Error {}
+
+export const parseArgs = (argv: readonly string[], home: string = os.homedir()): CliArgs => {
+  const args: CliArgs = {
+    dryRun: false,
+    fetch: true,
+    json: false,
+    config: path.join(home, '.config/ki/sync-holds.json'),
+    registry: path.join(home, '.local/state/ki/registry.toml'),
+    roots: [],
+    repos: [],
+    holds: [],
+    jobs: 6,
+    help: false
+  }
+  const value = (i: number): string => {
+    const v = argv[i + 1]
+    if (v === undefined) throw new UsageError(`${argv[i]} needs a value`)
+    return v
+  }
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i] as string
+    switch (a) {
+      case '--dry-run':
+        args.dryRun = true
+        break
+      case '--no-fetch':
+        args.fetch = false
+        break
+      case '--json':
+        args.json = true
+        break
+      case '-h':
+      case '--help':
+        args.help = true
+        break
+      case '--config':
+        args.config = value(i++)
+        break
+      case '--registry':
+        args.registry = value(i++)
+        break
+      case '--repo':
+        args.repos.push(value(i++))
+        break
+      case '--root': {
+        const [p, d] = value(i++).split(/:(?=\d+$)/)
+        args.roots.push({ path: p as string, depth: d === undefined ? 3 : Number(d) })
+        break
+      }
+      case '--hold': {
+        const spec = value(i++)
+        const eq = spec.indexOf('=')
+        if (eq < 1) throw new UsageError('--hold needs name=reason')
+        args.holds.push({ match: spec.slice(0, eq), reason: spec.slice(eq + 1) || 'held for this run' })
+        break
+      }
+      case '--jobs': {
+        const n = Number(value(i++))
+        if (!Number.isInteger(n) || n < 1 || n > 32) throw new UsageError('--jobs needs an integer from 1 to 32')
+        args.jobs = n
+        break
+      }
+      default:
+        throw new UsageError(`unknown option: ${a}`)
+    }
+  }
+  return args
+}
+
+export const formatSummary = (report: SweepReport): string => {
+  const lines = [
+    `estate sweep ${report.ran_at}${report.dry_run ? ' (dry run)' : ''}: ${report.outcome}, ${report.repos.length} repositories`,
+    `  ${Object.entries(report.counts)
+      .map(([k, v]) => `${k} ${v}`)
+      .join(', ')}`
+  ]
+  for (const a of report.attention) lines.push(`  ${a.class}: ${a.name} (${a.status}) ${a.detail}`)
+  for (const d of report.dirty) lines.push(`  dirty: ${d.name} ${d.count} file(s)`)
+  return `${lines.join('\n')}\n`
+}
+
+/** Run the sweep as the command line does; returns the exit status. */
+export const run = async (
+  argv: readonly string[],
+  out: (s: string) => void,
+  err: (s: string) => void
+): Promise<number> => {
+  let args: CliArgs
+  try {
+    args = parseArgs(argv)
+  } catch (e) {
+    err(`${(e as Error).message}\n${USAGE}`)
+    return 2
+  }
+  if (args.help) {
+    out(USAGE)
+    return 0
+  }
+  try {
+    const config = await loadSyncConfig(args.config)
+    const roots = args.roots.length > 0 ? args.roots : config.roots
+    const repos = [...config.repos, ...args.repos]
+    const repoPaths = await discoverRepos(roots, repos)
+    const report = await sweepEstate({
+      config,
+      repoPaths,
+      safeRoots: [...roots.map((r) => r.path), ...repos].map(expandHome),
+      dryRun: args.dryRun,
+      fetch: args.fetch,
+      jobs: args.jobs,
+      localOnly: await readLocalOnly(args.registry),
+      extraHolds: args.holds
+    })
+    out(args.json ? `${JSON.stringify(report, null, 2)}\n` : formatSummary(report))
+    return report.exit_code
+  } catch (e) {
+    err(`estate-sync: ${(e as Error).message}\n`)
+    return 1
+  }
+}

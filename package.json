@@ -50,6 +50,10 @@
       "types": "./dist/main/repo-remotes/index.d.ts",
       "import": "./dist/main/repo-remotes/index.js"
     },
+    "./estate-sync": {
+      "types": "./dist/main/estate-sync/index.d.ts",
+      "import": "./dist/main/estate-sync/index.js"
+    },
     "./repo-sync": {
       "types": "./dist/main/repo-sync/index.d.ts",
       "import": "./dist/main/repo-sync/index.js"
@@ -93,6 +97,7 @@
     "ki:server:mcp:dev": "NODE_ENV=development bun --watch src/mcp-server/index.ts",
     "ki:server:mcp:inspect": "NODE_ENV=development bunx @modelcontextprotocol/inspector bun src/mcp-server/index.ts",
     "ki:server:mcp:start": "bun run build && node dist/mcp-server/index.js",
+    "ki:sync:estate": "bun scripts/estate-sync.ts",
     "ki:test:smoke": "bun run build && bun scripts/smoke.ts",
     "prepare": "git config core.hooksPath .githooks && bun install --frozen-lockfile --cwd tooling/depcruise",
     "test": "vitest run",
