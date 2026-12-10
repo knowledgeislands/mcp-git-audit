@@ -1,3 +1,4 @@
+import * as fs from 'node:fs/promises'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { expandHome } from '../../utils/paths.js'
@@ -20,11 +21,16 @@ Options:
   --root <dir[:depth]>  replace the configured roots (repeatable; depth default 3)
   --repo <dir>       add one repository outright (repeatable)
   --hold <name=reason>  hold one repository's push for this run (repeatable)
+  --state <file>     remember held pushes already reported (repo+hold+head); a standing one
+                     stays in "holds" but wakes only once per new head. Not written on --dry-run.
   --jobs <n>         repositories handled at once (default 6)
   -h, --help         show this help
 
-Exit status: 0 all level, 10 divergence, 11 failed hook or push, 12 held push,
-13 fetch failed or repository unreadable, 1 internal error, 2 usage error.
+Exit status: 0 all level, 10 divergence, 11 failed hook or push, 12 held push
+(unpushed commits waiting behind a hold), 13 fetch failed or repository unreadable,
+1 internal error, 2 usage error. A hold with nothing unpushed is listed under
+"holds" only: it never wakes and never changes the exit status. Every linked
+worktree of each repository is swept too, found by git, at any depth.
 `
 
 export interface CliArgs {
@@ -37,6 +43,7 @@ export interface CliArgs {
   repos: string[]
   holds: { match: string; reason: string }[]
   jobs: number
+  state: string | null
   help: boolean
 }
 
@@ -53,6 +60,7 @@ export const parseArgs = (argv: readonly string[], home: string = os.homedir()):
     repos: [],
     holds: [],
     jobs: 6,
+    state: null,
     help: false
   }
   const value = (i: number): string => {
@@ -78,6 +86,9 @@ export const parseArgs = (argv: readonly string[], home: string = os.homedir()):
         break
       case '--config':
         args.config = value(i++)
+        break
+      case '--state':
+        args.state = value(i++)
         break
       case '--registry':
         args.registry = value(i++)
@@ -118,8 +129,22 @@ export const formatSummary = (report: SweepReport): string => {
       .join(', ')}`
   ]
   for (const a of report.attention) lines.push(`  ${a.class}: ${a.name} (${a.status}) ${a.detail}`)
+  for (const h of report.holds) {
+    lines.push(`  hold: ${h.name} (${h.hold}) ${h.ahead} unpushed${h.ahead === 0 ? ', standing' : ''}`)
+  }
   for (const d of report.dirty) lines.push(`  dirty: ${d.name} ${d.count} file(s)`)
   return `${lines.join('\n')}\n`
+}
+
+/** Held-push keys already reported; a missing or unreadable file means none. */
+const readState = async (file: string | null): Promise<Set<string>> => {
+  if (file === null) return new Set()
+  try {
+    const parsed = JSON.parse(await fs.readFile(file, 'utf8')) as { held?: unknown }
+    return new Set(Array.isArray(parsed.held) ? parsed.held.filter((k): k is string => typeof k === 'string') : [])
+  } catch {
+    return new Set()
+  }
 }
 
 /** Run the sweep as the command line does; returns the exit status. */
@@ -144,7 +169,9 @@ export const run = async (
     const roots = args.roots.length > 0 ? args.roots : config.roots
     const repos = [...config.repos, ...args.repos]
     const repoPaths = await discoverRepos(roots, repos)
+    const seen = await readState(args.state)
     const report = await sweepEstate({
+      seenHolds: seen,
       config,
       repoPaths,
       safeRoots: [...roots.map((r) => r.path), ...repos].map(expandHome),
@@ -154,6 +181,11 @@ export const run = async (
       localOnly: await readLocalOnly(args.registry),
       extraHolds: args.holds
     })
+    if (args.state !== null && !args.dryRun) {
+      const keys = new Set([...seen, ...report.attention.flatMap((a) => (a.key === undefined ? [] : [a.key]))])
+      await fs.mkdir(path.dirname(args.state), { recursive: true })
+      await fs.writeFile(args.state, `${JSON.stringify({ schema: 1, held: [...keys].sort() }, null, 2)}\n`)
+    }
     out(args.json ? `${JSON.stringify(report, null, 2)}\n` : formatSummary(report))
     return report.exit_code
   } catch (e) {

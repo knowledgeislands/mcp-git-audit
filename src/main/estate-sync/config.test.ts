@@ -65,7 +65,11 @@ describe('globMatches', () => {
 
 describe('pushHold', () => {
   it('holds a repository a hold entry names, with its source', () => {
-    expect(pushHold(config, [], 'apps-x', false)).toEqual({ reason: 'a push deploys a site', source: 'standing rules' })
+    expect(pushHold(config, [], 'apps-x', false)).toEqual({
+      reason: 'a push deploys a site',
+      source: 'standing rules',
+      match: 'apps-*'
+    })
   })
   it('holds a dirty-only entry only while the tree is dirty', () => {
     expect(pushHold(config, [], 'chezmoi', false)).toBeNull()
@@ -74,7 +78,8 @@ describe('pushHold', () => {
   it('holds what this run names', () => {
     expect(pushHold(config, [{ match: 'tools-ki', reason: 'waits on Kris' }], 'tools-ki', false)).toEqual({
       reason: 'waits on Kris',
-      source: undefined
+      source: undefined,
+      match: 'tools-ki'
     })
   })
   it('holds a name no allow pattern matches', () => {

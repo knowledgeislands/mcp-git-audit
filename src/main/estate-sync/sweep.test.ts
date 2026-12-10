@@ -138,7 +138,7 @@ describe('sweepRepo', () => {
     await commit(repo, 'a.txt')
     const r = await sweepRepo(repo, opts())
     expect(r).toMatchObject({ status: 'held', attention: 'held_push', ahead: 1 })
-    expect(r.hold).toEqual({ reason: 'a push deploys a site', source: 'standing rules' })
+    expect(r.hold).toEqual({ reason: 'a push deploys a site', source: 'standing rules', match: 'apps-*' })
     expect(await bareHead(bare)).toBe(before)
   })
 
@@ -302,5 +302,66 @@ describe('sweepEstate', () => {
     const all = await sweepEstate(opts({ repoPaths: [held.repo, diverged.repo, lost.repo, hooked.repo] }))
     expect(all).toMatchObject({ outcome: 'failed_hook', exit_code: 11 })
     expect(all.attention.map((a) => a.class).sort()).toEqual(['divergence', 'failed_hook', 'held_push', 'unreachable'])
+  })
+})
+
+describe('linked worktrees', () => {
+  it('sweeps a linked worktree outside the walked depth and reports unpushed commits off the sync branch', async () => {
+    const { repo } = await make('wt-main')
+    const deep = path.join(tmp, 'deep', 'er', 'than', 'the', 'walk', 'chrome')
+    await fs.mkdir(path.dirname(deep), { recursive: true })
+    await git(repo, 'worktree', 'add', '-q', '-b', 'wayland/chrome', deep)
+    await git(deep, 'push', '-q', '-u', 'origin', 'wayland/chrome')
+    await commit(deep, 'wip.txt')
+    await fs.writeFile(path.join(deep, 'dirty.txt'), 'x')
+    const report = await sweepEstate(opts({ repoPaths: [repo], dryRun: true }))
+    expect(report.repos.map((r) => r.name).sort()).toEqual(['wt-main', 'wt-main:chrome'])
+    expect(report.repos.find((r) => r.name === 'wt-main:chrome')).toMatchObject({
+      status: 'branch_unpushed',
+      attention: 'divergence',
+      worktree_of: 'wt-main',
+      dirty_count: 1
+    })
+    expect(report.exit_code).toBe(10)
+  })
+
+  it('does not sweep a worktree twice when the walk found it too, and holds go by the main name', async () => {
+    const { repo } = await make('apps-wt-held')
+    const sibling = path.join(tmp, 'apps-wt-held-sibling')
+    await git(repo, 'worktree', 'add', '-q', '-b', 'topic', sibling)
+    const report = await sweepEstate(opts({ repoPaths: [repo, sibling] }))
+    expect(report.repos.map((r) => r.name).sort()).toEqual(['apps-wt-held', 'apps-wt-held:apps-wt-held-sibling'])
+    expect(report.repos.every((r) => r.hold?.match === 'apps-*')).toBe(true)
+  })
+})
+
+describe('standing holds', () => {
+  it('lists a hold with nothing unpushed under holds, never in attention, and leaves the exit status alone', async () => {
+    const { repo } = await make('apps-standing')
+    const report = await sweepEstate(opts({ repoPaths: [repo] }))
+    expect(report).toMatchObject({ outcome: 'level', exit_code: 0, attention: [] })
+    expect(report.holds).toHaveLength(1)
+    expect(report.holds[0]).toMatchObject({ name: 'apps-standing', ahead: 0, status: 'level', match: 'apps-*' })
+    const extra = await make('est-extra-held')
+    const viaFlag = await sweepEstate(
+      opts({ repoPaths: [extra.repo], extraHolds: [{ match: 'est-extra-held', reason: 'PUB-REWRITE' }] })
+    )
+    expect(viaFlag).toMatchObject({ exit_code: 0, attention: [] })
+    expect(viaFlag.holds[0]).toMatchObject({ hold: 'PUB-REWRITE', ahead: 0 })
+  })
+
+  it('wakes once per head: a held push already seen stays in holds but not in attention', async () => {
+    const { repo } = await make('apps-seen')
+    await commit(repo, 'a.txt')
+    const first = await sweepEstate(opts({ repoPaths: [repo], dryRun: true }))
+    expect(first.exit_code).toBe(12)
+    const key = first.attention[0]?.key as string
+    expect(key).toContain(await head(repo))
+    const again = await sweepEstate(opts({ repoPaths: [repo], dryRun: true, seenHolds: new Set([key]) }))
+    expect(again).toMatchObject({ exit_code: 0, attention: [] })
+    expect(again.holds[0]?.ahead).toBe(1)
+    await commit(repo, 'b.txt')
+    const moved = await sweepEstate(opts({ repoPaths: [repo], dryRun: true, seenHolds: new Set([key]) }))
+    expect(moved.exit_code).toBe(12)
   })
 })

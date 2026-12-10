@@ -15,6 +15,8 @@ bun scripts/estate-sync.ts                    # sweep for real, print a summary
 4. On such a branch that is only ahead: `git push` unless a hold applies. Never forced, never `--no-verify`.
 5. Anything else is reported and left alone: diverged, unpushed commits on another branch, a detached HEAD, no upstream, a failed fetch or fast-forward, a failing hook.
 
+Every linked worktree of each repository is swept as well, found with `git worktree list` at any depth rather than by the depth-limited walk, and counted once. It is named `repo:worktree`; holds and the registry go by the main repository's name; it is not fetched again. Unpushed commits on a non-`main` worktree branch are `branch_unpushed` (status 10).
+
 `--dry-run` fetches, so the counts are current, but it fast-forwards and pushes nothing; `--no-fetch` skips the fetch too.
 
 ## Configuration: the allow-list and hold list
@@ -31,5 +33,7 @@ bun scripts/estate-sync.ts                    # sweep for real, print a summary
 | 12 | a push held: unpushed commits wait behind a hold |
 | 13 | a fetch failed or a repository could not be read |
 | 1, 2 | internal error, usage error |
+
+A hold with nothing unpushed is not an attention item: it is listed in the report's `holds` array (name, hold reason, `ahead`, `head` and a `key` of repo+hold+head), never wakes and never changes the exit status. A hold that does have unpushed commits behind it is in `attention` as well (12), carrying the same `key`. With `--state <file>` the keys already reported are remembered (not written on `--dry-run`), so a standing held push stays in `holds` but wakes only once per new head.
 
 When several apply, the report's `outcome` and the status follow 11, 10, 13, 12; `attention[]` lists every one.

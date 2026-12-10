@@ -208,6 +208,7 @@ describe('formatSummary', () => {
           {
             name: 'a',
             path: '/a',
+            head: null,
             branch: 'main',
             upstream: 'origin/main',
             ahead: 1,

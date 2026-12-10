@@ -67,6 +67,8 @@ export const globMatches = (pattern: string, name: string): boolean => {
 export interface HoldReason {
   reason: string
   source: string | undefined
+  /** The hold's own `match` pattern; absent when the allow-list fallback holds it. */
+  match?: string
 }
 
 /**
@@ -85,7 +87,7 @@ export const pushHold = (
   ]
   for (const hold of holds) {
     if (globMatches(hold.match, name) && (hold.when === 'always' || dirty)) {
-      return { reason: hold.reason, source: hold.source }
+      return { reason: hold.reason, source: hold.source, match: hold.match }
     }
   }
   if (!config.push.allow.some((p) => globMatches(p, name)))

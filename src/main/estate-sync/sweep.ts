@@ -1,3 +1,4 @@
+import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
 import { errMessage } from '../../utils/errors.js'
 import { GIT_LOCAL_TIMEOUT_MS, GIT_NETWORK_TIMEOUT_MS, runGitCapture } from '../../utils/git-exec.js'
@@ -42,7 +43,11 @@ export interface RepoResult {
   status: RepoStatus
   attention: AttentionClass | null
   detail: string
-  hold?: { reason: string; source: string | undefined }
+  /** The hold that stops (or would stop) this repository's push, whether or not anything is held back. */
+  hold?: { reason: string; source: string | undefined; match?: string }
+  head: string | null
+  /** For a linked worktree: the repository it belongs to (holds and the registry go by that name). */
+  worktree_of?: string
 }
 
 export interface SweepOptions {
@@ -55,6 +60,10 @@ export interface SweepOptions {
   jobs: number
   localOnly: { names: ReadonlySet<string>; paths: ReadonlySet<string> }
   extraHolds: readonly { match: string; reason: string }[]
+  /** Linked worktree path to its main repository's path; those are not fetched again (the main one was). */
+  worktreeOf?: ReadonlyMap<string, string>
+  /** Held-push keys already reported (repo+hold+head): they stay listed in `holds` but do not wake. */
+  seenHolds?: ReadonlySet<string>
 }
 
 const ATTENTION: Partial<Record<RepoStatus, AttentionClass>> = {
@@ -93,9 +102,13 @@ const tryGit = async (repo: string, args: string[]): Promise<string | null> => {
 
 /** Sweep one repository: fetch, then fast-forward, push or report. */
 export const sweepRepo = async (repoPath: string, opts: SweepOptions): Promise<RepoResult> => {
-  const name = path.basename(repoPath)
+  const mainPath = opts.worktreeOf?.get(repoPath)
+  /** Holds, the registry and the allow-list go by the repository's name, never a worktree's folder name. */
+  const name = path.basename(mainPath ?? repoPath)
   const result: RepoResult = {
-    name,
+    name: mainPath === undefined ? name : `${name}:${path.basename(repoPath)}`,
+    ...(mainPath === undefined ? {} : { worktree_of: name }),
+    head: null,
     path: repoPath,
     branch: null,
     upstream: null,
@@ -125,9 +138,12 @@ export const sweepRepo = async (repoPath: string, opts: SweepOptions): Promise<R
     const status = (await git(resolved, ['status', '--porcelain'])).split('\n').filter((l) => l.length > 0)
     result.dirty_count = status.length
     result.dirty_files = status.slice(0, MAX_DIRTY_FILES).map((l) => l.slice(3))
+    result.head = await tryGit(resolved, ['rev-parse', 'HEAD'])
+    const standing = pushHold(opts.config, opts.extraHolds, name, result.dirty_count > 0)
+    if (standing?.match !== undefined) result.hold = standing
     const remotes = (await git(resolved, ['remote'])).split('\n').filter((l) => l.length > 0)
     if (remotes.length === 0) return finish('no_remote', 'no remote configured')
-    if (opts.fetch) {
+    if (opts.fetch && !(mainPath !== undefined && opts.repoPaths.includes(mainPath))) {
       try {
         await git(resolved, ['fetch'], true)
       } catch (err) {
@@ -166,7 +182,7 @@ export const sweepRepo = async (repoPath: string, opts: SweepOptions): Promise<R
     // Ahead only.
     if (!onSyncBranch)
       return finish('branch_unpushed', `${branch} holds ${result.ahead} unpushed commits off the sync branch`)
-    const hold = pushHold(opts.config, opts.extraHolds, name, result.dirty_count > 0)
+    const hold = standing
     if (hold !== null) {
       result.hold = hold
       return finish('held', `${result.ahead} unpushed commits held: ${hold.reason}`)
@@ -212,6 +228,72 @@ export const discoverRepos = async (
   return [...found].sort()
 }
 
+export interface Worktrees {
+  /** Every repository to sweep: main repositories and any linked worktree whose main is not among them. */
+  repoPaths: string[]
+  /** Linked worktree path to its main repository's path. */
+  worktreeOf: Map<string, string>
+}
+
+const exists = async (p: string): Promise<boolean> => {
+  try {
+    return (await fs.stat(p)).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Cover every linked worktree of each repository, however deep it sits, by
+ * asking git (`worktree list --porcelain`) rather than walking. A worktree the
+ * walk already found is attributed to its main repository, not swept twice.
+ */
+export const withWorktrees = async (repoPaths: readonly string[]): Promise<Worktrees> => {
+  const real = async (p: string): Promise<string> => fs.realpath(p).catch(() => path.resolve(p))
+  const listed = await Promise.all(
+    repoPaths.map(async (repo) => {
+      const out = await tryGit(repo, ['worktree', 'list', '--porcelain'])
+      const entries = (out ?? '')
+        .split('\n\n')
+        .map((block) => block.split('\n'))
+        .filter((lines) => lines.some((l) => l.startsWith('worktree ')))
+        .map((lines) => ({
+          path: (lines.find((l) => l.startsWith('worktree ')) as string).slice('worktree '.length),
+          skip: lines.some((l) => l === 'bare' || l.startsWith('prunable'))
+        }))
+      return { repo, main: entries[0]?.path ?? repo, linked: entries.slice(1).filter((e) => !e.skip) }
+    })
+  )
+  const byReal = new Map<string, string>()
+  const worktreeOf = new Map<string, string>()
+  const add = async (p: string, main?: string): Promise<void> => {
+    const r = await real(p)
+    if (byReal.has(r)) return
+    byReal.set(r, p)
+    if (main !== undefined) worktreeOf.set(p, main)
+  }
+  // Mains first, so a worktree the walk found is attributed rather than kept as its own.
+  for (const l of listed) if ((await real(l.repo)) === (await real(l.main))) await add(l.repo)
+  for (const l of listed) {
+    const r = await real(l.repo)
+    if (r !== (await real(l.main))) await add(l.repo, l.main)
+    for (const w of l.linked) if (await exists(w.path)) await add(w.path, l.main)
+  }
+  return { repoPaths: [...byReal.values()].sort(), worktreeOf }
+}
+
+export interface StandingHold {
+  name: string
+  hold: string
+  match: string
+  source: string | undefined
+  status: RepoStatus
+  ahead: number
+  head: string | null
+  /** repo+hold+head: a standing held push is the same item until the head moves. */
+  key: string
+}
+
 export interface SweepReport {
   schema: 1
   ran_at: string
@@ -220,7 +302,14 @@ export interface SweepReport {
   exit_code: number
   outcome: 'level' | AttentionClass
   counts: Record<string, number>
-  attention: { name: string; status: RepoStatus; class: AttentionClass; detail: string }[]
+  /** A held-push or standing-hold repository's wake key (repo+hold+head) is `key`; held pushes also appear here. */
+  attention: { name: string; status: RepoStatus; class: AttentionClass; detail: string; key?: string }[]
+  /**
+   * Every repository a hold covers, including those with nothing unpushed. These
+   * are information only: they never wake and never change the exit status. A
+   * hold with unpushed commits behind it is also in `attention` (held_push, 12).
+   */
+  holds: StandingHold[]
   dirty: { name: string; count: number; files: string[] }[]
   repos: RepoResult[]
 }
@@ -236,6 +325,8 @@ export const EXIT_CODES: Record<'level' | AttentionClass, number> = {
 
 const PRECEDENCE: AttentionClass[] = ['failed_hook', 'divergence', 'unreachable', 'held_push']
 
+export const holdKey = (r: RepoResult): string => `${r.name}|${r.hold?.reason ?? ''}|${r.head ?? ''}`
+
 export const summarise = (results: readonly RepoResult[], opts: { dryRun: boolean; fetch: boolean }): SweepReport => {
   const counts: Record<string, number> = {}
   for (const r of results) counts[r.status] = (counts[r.status] ?? 0) + 1
@@ -250,7 +341,33 @@ export const summarise = (results: readonly RepoResult[], opts: { dryRun: boolea
     outcome,
     counts,
     attention: results.flatMap((r) =>
-      r.attention === null ? [] : [{ name: r.name, status: r.status, class: r.attention, detail: r.detail }]
+      r.attention === null
+        ? []
+        : [
+            {
+              name: r.name,
+              status: r.status,
+              class: r.attention,
+              detail: r.detail,
+              ...(r.status === 'held' ? { key: holdKey(r) } : {})
+            }
+          ]
+    ),
+    holds: results.flatMap((r) =>
+      r.hold?.match === undefined
+        ? []
+        : [
+            {
+              name: r.name,
+              hold: r.hold.reason,
+              match: r.hold.match,
+              source: r.hold.source,
+              status: r.status,
+              ahead: r.ahead,
+              head: r.head,
+              key: holdKey(r)
+            }
+          ]
     ),
     dirty: results
       .filter((r) => r.dirty_count > 0)
@@ -260,14 +377,26 @@ export const summarise = (results: readonly RepoResult[], opts: { dryRun: boolea
 }
 
 /** Sweep every repository with at most `opts.jobs` running at once. */
-export const sweepEstate = async (opts: SweepOptions): Promise<SweepReport> => {
-  const results: RepoResult[] = new Array<RepoResult>(opts.repoPaths.length)
+export const sweepEstate = async (input: SweepOptions): Promise<SweepReport> => {
+  const { repoPaths, worktreeOf } = await withWorktrees(input.repoPaths)
+  // A worktree outside the walked roots is still in scope: git named it as its repository's own.
+  const opts: SweepOptions = {
+    ...input,
+    repoPaths,
+    worktreeOf,
+    safeRoots: [...input.safeRoots, ...worktreeOf.keys()]
+  }
+  const results: RepoResult[] = new Array<RepoResult>(repoPaths.length)
   let next = 0
   const worker = async (): Promise<void> => {
-    for (let i = next++; i < opts.repoPaths.length; i = next++) {
-      results[i] = await sweepRepo(opts.repoPaths[i] as string, opts)
+    for (let i = next++; i < repoPaths.length; i = next++) {
+      results[i] = await sweepRepo(repoPaths[i] as string, opts)
     }
   }
   await Promise.all(Array.from({ length: Math.max(1, opts.jobs) }, worker))
+  // A standing held push already reported for this head stays in `holds` but no longer wakes.
+  for (const r of results) {
+    if (r.status === 'held' && input.seenHolds?.has(holdKey(r))) r.attention = null
+  }
   return summarise(results, { dryRun: opts.dryRun, fetch: opts.fetch })
 }
