@@ -1,0 +1,199 @@
+import { execFile } from 'node:child_process'
+import * as fs from 'node:fs/promises'
+import * as os from 'node:os'
+import * as path from 'node:path'
+import { promisify } from 'node:util'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { decide, itemKey, PRECHECK_USAGE, runPrecheck } from './precheck.js'
+import { type RepoResult, summarise } from './sweep.js'
+
+const execFileP = promisify(execFile)
+const git = (cwd: string, ...args: string[]) =>
+  execFileP('git', args, {
+    cwd,
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: 'test',
+      GIT_AUTHOR_EMAIL: 'test@example.com',
+      GIT_COMMITTER_NAME: 'test',
+      GIT_COMMITTER_EMAIL: 'test@example.com'
+    }
+  })
+
+const tmp = path.join(os.tmpdir(), 'mcp-git-audit-tests', 'estate-precheck', `run-${process.pid}`)
+const estate = path.join(tmp, 'estate')
+const configFile = path.join(tmp, 'sync-holds.json')
+const registry = path.join(tmp, 'registry.toml')
+let n = 0
+
+const makeRepo = async (name: string): Promise<string> => {
+  const repo = path.join(estate, 'group', name)
+  await fs.mkdir(repo, { recursive: true })
+  await git(repo, 'init', '-q', '-b', 'main')
+  await git(repo, 'config', 'user.name', 'test')
+  await git(repo, 'config', 'user.email', 'test@example.com')
+  await fs.writeFile(path.join(repo, 'f.txt'), 'x')
+  await git(repo, 'add', '.')
+  await git(repo, 'commit', '-q', '-m', 'init')
+  const bare = path.join(tmp, 'bare', `${name}.git`)
+  await fs.mkdir(bare, { recursive: true })
+  await git(bare, 'init', '-q', '--bare', '-b', 'main')
+  await git(repo, 'remote', 'add', 'origin', bare)
+  await git(repo, 'push', '-q', '-u', 'origin', 'main')
+  return repo
+}
+
+const commit = async (repo: string, file: string): Promise<void> => {
+  await fs.writeFile(path.join(repo, file), String(n++))
+  await git(repo, 'add', '.')
+  await git(repo, 'commit', '-q', '-m', file)
+}
+
+beforeAll(async () => {
+  await fs.mkdir(estate, { recursive: true })
+  await fs.writeFile(
+    configFile,
+    JSON.stringify({
+      schema: 1,
+      roots: [{ path: estate, depth: 2 }],
+      push: { hold: [{ match: 'apps-*', reason: 'deploys' }] }
+    })
+  )
+  await fs.writeFile(registry, '')
+})
+afterAll(async () => {
+  await fs.rm(tmp, { recursive: true, force: true })
+})
+
+const args = (state: string, out: string, ...more: string[]) => [
+  '--state',
+  state,
+  '--out',
+  out,
+  '--config',
+  configFile,
+  '--registry',
+  registry,
+  ...more
+]
+
+const call = async (argv: string[], at?: string) => {
+  let out = ''
+  let err = ''
+  const code = await runPrecheck(
+    argv,
+    (s) => {
+      out += s
+    },
+    (s) => {
+      err += s
+    },
+    at === undefined ? undefined : () => new Date(at)
+  )
+  return { code, out, err }
+}
+
+describe('runPrecheck on a scratch estate', () => {
+  it('stays quiet on a level estate and writes no summary', async () => {
+    const state = path.join(tmp, 'level-state.json')
+    const out = path.join(tmp, 'level-out.json')
+    await makeRepo('tools-level')
+    const r = await call(args(state, out))
+    expect(r.code).toBe(3)
+    expect(r.out).toContain('quiet (level)')
+    await expect(fs.stat(out)).rejects.toThrow()
+  })
+
+  it('wakes once on a standing divergence, then stays quiet until the reminder is due, a new head or its return', async () => {
+    const state = path.join(tmp, 'div-state.json')
+    const out = path.join(tmp, 'div-out.json')
+    const repo = path.join(estate, 'group', 'tools-level')
+    await git(repo, 'checkout', '-q', '-b', 'side')
+    await git(repo, 'push', '-q', '-u', 'origin', 'side')
+    await commit(repo, 'a.txt')
+    const first = await call(args(state, out), '2026-12-11T10:00:00Z')
+    expect(first.code).toBe(0)
+    const summary = JSON.parse(await fs.readFile(out, 'utf8'))
+    expect(summary.wake).toBe(true)
+    expect(summary.attention[0]).toMatchObject({ name: 'tools-level', status: 'branch_unpushed', why: 'new' })
+    // identical an hour later: quiet
+    expect((await call(args(state, out), '2026-12-11T11:00:00Z')).code).toBe(3)
+    // a new head: wakes again
+    await commit(repo, 'b.txt')
+    const moved = await call(args(state, out), '2026-12-11T12:00:00Z')
+    expect(moved.code).toBe(0)
+    // standing again, 23 hours on: quiet; 24 hours on: a reminder
+    expect((await call(args(state, out), '2026-12-12T11:00:00Z')).code).toBe(3)
+    const due = await call(args(state, out), '2026-12-12T12:00:00Z')
+    expect(due.code).toBe(0)
+    expect(JSON.parse(await fs.readFile(out, 'utf8')).attention[0].why).toBe('reminder')
+    // fixed, then it comes back: new again
+    await git(repo, 'checkout', '-q', 'main')
+    await git(repo, 'branch', '-q', '-D', 'side')
+    await git(repo, 'push', '-q', 'origin', '--delete', 'side')
+    expect((await call(args(state, out), '2026-12-12T13:00:00Z')).code).toBe(3)
+    expect(JSON.parse(await fs.readFile(state, 'utf8')).items).toEqual({})
+  })
+
+  it('does not push on --dry-run but still wakes on a held push, once', async () => {
+    const state = path.join(tmp, 'held-state.json')
+    const out = path.join(tmp, 'held-out.json')
+    const site = await makeRepo('apps-site')
+    await commit(site, 'c.txt')
+    expect((await call(args(state, out, '--dry-run'))).code).toBe(0)
+    expect(JSON.parse(await fs.readFile(out, 'utf8')).outcome).toBe('held_push')
+    expect((await call(args(state, out, '--dry-run'))).code).toBe(3)
+  })
+
+  it('wakes once a day when the sweep itself cannot run', async () => {
+    const state = path.join(tmp, 'err-state.json')
+    const out = path.join(tmp, 'err-out.json')
+    const bad = ['--state', state, '--out', out, '--config', path.join(tmp, 'missing.json')]
+    expect((await call(bad, '2026-12-11T10:00:00Z')).code).toBe(0)
+    const summary = JSON.parse(await fs.readFile(out, 'utf8'))
+    expect(summary).toMatchObject({ outcome: 'script_error', sweep_exit_code: 1 })
+    expect((await call(bad, '2026-12-11T11:00:00Z')).code).toBe(3)
+    expect((await call(bad, '2026-12-12T10:00:00Z')).code).toBe(0)
+  })
+
+  it('rejects a missing --state, --json and a bad value; prints usage on --help', async () => {
+    expect((await call(['--out', 'x'])).code).toBe(2)
+    expect((await call(['--state', 's', '--out', 'o', '--json'])).code).toBe(2)
+    expect((await call(['--state', 's', '--out', 'o', '--reminder-hours', '0'])).code).toBe(2)
+    expect((await call(['--state'])).err).toContain('needs a value')
+    expect(await call(['--help'])).toMatchObject({ code: 0, out: PRECHECK_USAGE })
+  })
+})
+
+describe('decide', () => {
+  const repo = (name: string, status: 'diverged' | 'level', head: string) =>
+    ({
+      name,
+      path: `/x/${name}`,
+      branch: 'main',
+      upstream: 'origin/main',
+      ahead: 1,
+      behind: 1,
+      dirty_count: 0,
+      dirty_files: [],
+      status,
+      attention: status === 'diverged' ? 'divergence' : null,
+      detail: 'd',
+      head
+    }) satisfies RepoResult
+  it('keys an item by repository, status and head', () => {
+    expect(itemKey('r', 'diverged', 'abc')).toBe('r|diverged|abc')
+    expect(itemKey('r', 'diverged', null)).toBe('r|diverged|')
+  })
+  it('carries first_seen across a standing item and keeps its last wake until a wake resets it', () => {
+    const report = summarise([repo('r', 'diverged', 'h1')], { dryRun: false, fetch: true })
+    const key = itemKey('r', 'diverged', 'h1')
+    const state = {
+      schema: 1 as const,
+      items: { [key]: { first_seen: '2026-12-01T00:00:00Z', last_woken: '2026-12-11T09:00:00Z' } }
+    }
+    const { summary, next } = decide(report, state, new Date('2026-12-11T10:00:00Z'), 86_400_000)
+    expect(summary.wake).toBe(false)
+    expect(next.items[key]).toEqual(state.items[key])
+  })
+})

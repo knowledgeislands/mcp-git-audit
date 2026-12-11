@@ -37,3 +37,21 @@ Every linked worktree of each repository is swept as well, found with `git workt
 A hold with nothing unpushed is not an attention item: it is listed in the report's `holds` array (name, hold reason, `ahead`, `head` and a `key` of repo+hold+head), never wakes and never changes the exit status. A hold that does have unpushed commits behind it is in `attention` as well (12), carrying the same `key`. With `--state <file>` the keys already reported are remembered (not written on `--dry-run`), so a standing held push stays in `holds` but wakes only once per new head.
 
 When several apply, the report's `outcome` and the status follow 11, 10, 13, 12; `attention[]` lists every one.
+
+## Waking a person only when needed: the precheck
+
+`scripts/estate-precheck.ts` (`bun run ki:sync:precheck`) wraps the sweep for an automation's precheck. It runs the sweep for real, then decides whether a person is needed. An Orca precheck continues the run on exit 0 and skips it on any other exit, error or timeout, so the wrapper's status is inverted from the sweep's:
+
+| Status | Meaning |
+| --- | --- |
+| 0 | wake: something is new, its head moved, or a standing item is due its daily reminder; the summary is in `--out` |
+| 3 | quiet: level, or only standing items already reported |
+| 2 | usage error |
+
+```sh
+bun scripts/estate-precheck.ts --state ~/.local/state/ki/sync-precheck.json --out ~/.local/state/ki/sync-wake.json
+```
+
+An item is `repository|status|head`: the same divergence, unpushed branch, held push or failed fetch at the same head is one item, whatever the hour. It wakes when new, again when its head moves, and at most once per `--reminder-hours` (default 24) while it stands; an item that clears and returns is new. When a run wakes, every item in the summary is counted as reported. A sweep that fails outright (its exit 1 or 2) wakes once a day as `script_error`. `--dry-run` and the other sweep options pass through; the wrapper's own state file is written on every run, so test with a scratch `--state`. A quiet run writes nothing to `--out`, so the last wake's summary survives.
+
+The summary (`schema`, `ran_at`, `wake`, `sweep_exit_code`, `outcome`, `counts`, `attention[]` with `why` new, reminder or standing, `dirty[]`) is what the woken run reads. Give the precheck a timeout above a full sweep (a minute or more with many repositories): a timeout skips the run.

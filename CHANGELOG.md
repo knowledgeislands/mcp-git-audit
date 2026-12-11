@@ -5,6 +5,7 @@ All notable changes are documented here. The format follows [Keep a Changelog](h
 ## [Unreleased]
 
 - `scripts/estate-sync.ts` (`bun run ki:sync:estate`): a model-free sync sweep over the estate's repositories with a tracked allow-list and hold list, a `--dry-run`, a JSON report and an exit status that tells divergence, failed hook, held push and unreachable apart; exported as `./estate-sync`.
+- `scripts/estate-precheck.ts` (`bun run ki:sync:precheck`): wraps the sweep as an automation precheck, waking a person only for a new or changed divergence, failed hook, held push or unreachable repository, and once a day for a standing one.
 - Multi-repository discovery and audit across configured workspace roots.
 - Per-repository detail and diff inspection.
 - Gated commit, fetch, pull, and push.

@@ -6,6 +6,7 @@
     "src/main/*/index.ts!",
     "scripts/smoke.ts",
     "scripts/estate-sync.ts",
+    "scripts/estate-precheck.ts",
     ".dependency-cruiser.ts"
   ],
   "project": ["src/**/*.ts", "scripts/**/*.ts"],
