@@ -154,10 +154,8 @@ describe('runPrecheck on a scratch estate', () => {
     await fs.writeFile(holds, '# comment\ntools-held-by-file=named by an open item\n')
     const r = await call(args(state, out, '--holds-file', holds))
     expect(r.code).toBe(0)
-    expect(JSON.parse(await fs.readFile(out, 'utf8')).attention[0]).toMatchObject({
-      name: 'tools-held-by-file',
-      status: 'held'
-    })
+    const items = JSON.parse(await fs.readFile(out, 'utf8')).attention as { name: string; status: string }[]
+    expect(items.find((i) => i.name === 'tools-held-by-file')).toMatchObject({ status: 'held' })
     const { stdout } = await git(repo, 'status', '-sb')
     expect(stdout).toContain('[ahead 1]')
     await call(args(state, out, '--holds-file', path.join(tmp, 'nope.txt')))
