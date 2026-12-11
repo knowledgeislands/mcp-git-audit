@@ -15,6 +15,8 @@ A sweep that itself fails (its exit 1 or 2) wakes, once a day.
 Options:
   --state <file>          what has been reported: item key to when it last woke
   --out <file>            written on a wake: the summary the woken run reads
+  --holds-file <file>     temporary holds, one name=reason per line (blank and # lines ignored);
+                          a missing file means none. For holds the tracked list does not carry.
   --reminder-hours <n>    remind about a standing item after n hours (default 24)
   -h, --help              show this help
 Every other option goes to the sweep (--dry-run, --hold name=reason, --config,
@@ -107,6 +109,19 @@ export const decide = (
   }
 }
 
+/** Temporary holds, one `name=reason` per line; a missing or unreadable file means none. */
+const readHolds = async (file: string | null): Promise<string[]> => {
+  if (file === null) return []
+  try {
+    return (await fs.readFile(file, 'utf8'))
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0 && !l.startsWith('#') && l.indexOf('=') > 0)
+  } catch {
+    return []
+  }
+}
+
 class PrecheckUsageError extends Error {}
 
 const parseOwn = (argv: readonly string[]) => {
@@ -114,6 +129,7 @@ const parseOwn = (argv: readonly string[]) => {
   let state: string | null = null
   let outFile: string | null = null
   let hours = 24
+  let holdsFile: string | null = null
   let help = false
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i] as string
@@ -124,6 +140,7 @@ const parseOwn = (argv: readonly string[]) => {
     }
     if (a === '--state') state = need()
     else if (a === '--out') outFile = need()
+    else if (a === '--holds-file') holdsFile = need()
     else if (a === '--reminder-hours') {
       hours = Number(need())
       if (!(hours > 0)) throw new PrecheckUsageError('--reminder-hours needs a positive number')
@@ -135,7 +152,7 @@ const parseOwn = (argv: readonly string[]) => {
       if (['--config', '--registry', '--root', '--repo', '--hold', '--jobs'].includes(a)) forward.push(need())
     }
   }
-  return { forward, state, outFile, hours, help }
+  return { forward, state, outFile, hours, holdsFile, help }
 }
 
 /** Run the sweep and the wake decision as the command line does; returns the exit status. */
@@ -161,10 +178,11 @@ export const runPrecheck = async (
   }
   const stateFile = path.resolve(own.state as string)
   const outFile = path.resolve(own.outFile as string)
+  const holds = await readHolds(own.holdsFile)
   let sweepOut = ''
   let sweepErr = ''
   const code = await run(
-    ['--json', ...own.forward],
+    ['--json', ...own.forward, ...holds.flatMap((h) => ['--hold', h])],
     (s) => {
       sweepOut += s
     },

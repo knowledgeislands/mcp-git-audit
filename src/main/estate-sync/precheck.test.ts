@@ -145,6 +145,25 @@ describe('runPrecheck on a scratch estate', () => {
     expect((await call(args(state, out, '--dry-run'))).code).toBe(3)
   })
 
+  it('applies temporary holds from a file, so the push is held rather than made', async () => {
+    const state = path.join(tmp, 'hf-state.json')
+    const out = path.join(tmp, 'hf-out.json')
+    const holds = path.join(tmp, 'holds.txt')
+    const repo = await makeRepo('tools-held-by-file')
+    await commit(repo, 'h.txt')
+    await fs.writeFile(holds, '# comment\ntools-held-by-file=named by an open item\n')
+    const r = await call(args(state, out, '--holds-file', holds))
+    expect(r.code).toBe(0)
+    expect(JSON.parse(await fs.readFile(out, 'utf8')).attention[0]).toMatchObject({
+      name: 'tools-held-by-file',
+      status: 'held'
+    })
+    const { stdout } = await git(repo, 'status', '-sb')
+    expect(stdout).toContain('[ahead 1]')
+    await call(args(state, out, '--holds-file', path.join(tmp, 'nope.txt')))
+    expect((await git(repo, 'status', '-sb')).stdout).not.toContain('ahead')
+  })
+
   it('wakes once a day when the sweep itself cannot run', async () => {
     const state = path.join(tmp, 'err-state.json')
     const out = path.join(tmp, 'err-out.json')
