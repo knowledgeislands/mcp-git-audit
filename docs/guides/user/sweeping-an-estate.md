@@ -17,6 +17,19 @@ bun scripts/estate-sync.ts                    # sweep for real, print a summary
 
 Every linked worktree of each repository is swept as well, found with `git worktree list` at any depth rather than by the depth-limited walk, and counted once. It is named `repo:worktree`; holds and the registry go by the main repository's name; it is not fetched again. Unpushed commits on a non-`main` worktree branch are `branch_unpushed` (status 10).
 
+## Work in flight: linked-worktree branches
+
+Another session's branch in a linked worktree is normal work in progress, so it is quiet for a while before it asks for a person. Only a linked worktree on a branch outside `branches` (not `main`) qualifies; a repository's main checkout never does.
+
+| State | Quiet for |
+| --- | --- |
+| `diverged` only (ahead and behind) | 48 hours |
+| `branch_unpushed` (unpushed commits; work is safe only once on a remote) | 24 hours |
+
+The clock runs from when that state at that head was first seen, and a change of HEAD restarts it. While quiet, the branch is listed in the report's `in_flight` array (name, status, detail, `since`, `quiet_until`, `key`), carries no attention class and does not count towards the exit status. After the window it is an ordinary attention item (10), which the precheck wakes on as new and then reminds about daily. Main-branch divergence, failed hooks (11), held pushes (12), fetch failures (13), errors and `script_error` are never quiet.
+
+First-seen times persist in the state file, as an `in_flight` map of `repository|status|head` to an ISO time; the report's `in_flight_seen` is the map to keep. The precheck keeps it in its own `--state` (an older file without the field reads as empty) and, as that state is written on every run, a `--dry-run` precheck advances the clocks too. The sweep keeps it in its `--state` beside the held-push keys, and without `--state`, or on `--dry-run`, a branch's `since` is always now, so it stays quiet.
+
 `--dry-run` fetches, so the counts are current, but it fast-forwards and pushes nothing; `--no-fetch` skips the fetch too.
 
 ## Configuration: the allow-list and hold list
@@ -28,7 +41,7 @@ Every linked worktree of each repository is swept as well, found with `git workt
 | Status | Meaning |
 | --- | --- |
 | 0 | every repository level, or only dirty files, `local_only` and no-upstream notes |
-| 10 | divergence: diverged, unpushed commits off `main`, a refused fast-forward or a rejected push |
+| 10 | divergence: diverged, unpushed commits off `main`, a refused fast-forward or a rejected push (a linked-worktree branch only once past its quiet window) |
 | 11 | a push failed, typically a failing hook |
 | 12 | a push held: unpushed commits wait behind a hold |
 | 13 | a fetch failed or a repository could not be read |
@@ -54,4 +67,4 @@ bun scripts/estate-precheck.ts --state ~/.local/state/ki/sync-precheck.json --ou
 
 An item is `repository|status|head`: the same divergence, unpushed branch, held push or failed fetch at the same head is one item, whatever the hour. It wakes when new, again when its head moves, and at most once per `--reminder-hours` (default 24) while it stands; an item that clears and returns is new. When a run wakes, every item in the summary is counted as reported. A sweep that fails outright (its exit 1 or 2) wakes once a day as `script_error`. `--dry-run` and the other sweep options pass through; the wrapper's own state file is written on every run, so test with a scratch `--state`. `--holds-file <file>` adds temporary holds (one `name=reason` per line, a missing file means none) for a repository the tracked list does not name yet: because the precheck pushes for real, a hold the run's caller knows of must be in the tracked list or this file. A quiet run writes nothing to `--out`, so the last wake's summary survives.
 
-The summary (`schema`, `ran_at`, `wake`, `sweep_exit_code`, `outcome`, `counts`, `attention[]` with `why` new, reminder or standing, `dirty[]`) is what the woken run reads. Give the precheck a timeout above a full sweep (a minute or more with many repositories): a timeout skips the run.
+The summary (`schema`, `ran_at`, `wake`, `sweep_exit_code`, `outcome`, `counts`, `attention[]` with `why` new, reminder or standing, `in_flight[]`, `dirty[]`) is what the woken run reads. Give the precheck a timeout above a full sweep (a minute or more with many repositories): a timeout skips the run.

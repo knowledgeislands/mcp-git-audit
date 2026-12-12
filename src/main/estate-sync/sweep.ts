@@ -64,6 +64,10 @@ export interface SweepOptions {
   worktreeOf?: ReadonlyMap<string, string>
   /** Held-push keys already reported (repo+hold+head): they stay listed in `holds` but do not wake. */
   seenHolds?: ReadonlySet<string>
+  /** In-flight worktree branches seen earlier: key (repo|status|head) to the ISO time first seen. */
+  inFlightSeen?: Readonly<Record<string, string>>
+  /** The clock; injected by tests. */
+  now?: () => Date
 }
 
 const ATTENTION: Partial<Record<RepoStatus, AttentionClass>> = {
@@ -77,6 +81,13 @@ const ATTENTION: Partial<Record<RepoStatus, AttentionClass>> = {
   fetch_failed: 'unreachable',
   error: 'unreachable'
 }
+
+/** Hours a linked-worktree branch's state is quiet (in flight) before it becomes an attention item. */
+export const QUIET_HOURS: Partial<Record<RepoStatus, number>> = { diverged: 48, branch_unpushed: 24 }
+
+/** The in-flight identity: the repository, its state and the head. A new head restarts the clock. */
+export const flightKey = (r: Pick<RepoResult, 'name' | 'status' | 'head'>): string =>
+  `${r.name}|${r.status}|${r.head ?? ''}`
 
 const MAX_DIRTY_FILES = 10
 
@@ -270,7 +281,8 @@ export const withWorktrees = async (repoPaths: readonly string[]): Promise<Workt
     const r = await real(p)
     if (byReal.has(r)) return
     byReal.set(r, p)
-    if (main !== undefined) worktreeOf.set(p, main)
+    // the main as the sweep holds it (not git's spelling, e.g. /private/var vs /var), so its fetch is recognised
+    if (main !== undefined) worktreeOf.set(p, byReal.get(await real(main)) ?? main)
   }
   // Mains first, so a worktree the walk found is attributed rather than kept as its own.
   for (const l of listed) if ((await real(l.repo)) === (await real(l.main))) await add(l.repo)
@@ -294,6 +306,18 @@ export interface StandingHold {
   key: string
 }
 
+/** A linked-worktree branch that is quiet for now: normal work in progress, not yet an attention item. */
+export interface InFlight {
+  name: string
+  status: RepoStatus
+  detail: string
+  /** When this state at this head was first seen. */
+  since: string
+  /** When it becomes an attention item if it stands unchanged. */
+  quiet_until: string
+  key: string
+}
+
 export interface SweepReport {
   schema: 1
   ran_at: string
@@ -310,6 +334,14 @@ export interface SweepReport {
    * hold with unpushed commits behind it is also in `attention` (held_push, 12).
    */
   holds: StandingHold[]
+  /**
+   * Linked-worktree branches (not on a sync branch) that only diverge (48 h) or hold
+   * unpushed commits (24 h) and are still inside that window. They never wake and
+   * never change the exit status; past the window they are in `attention`.
+   */
+  in_flight: InFlight[]
+  /** Every worktree-branch candidate's first-seen time, quiet or expired: persist it between runs. */
+  in_flight_seen: Record<string, string>
   dirty: { name: string; count: number; files: string[] }[]
   repos: RepoResult[]
 }
@@ -327,14 +359,55 @@ const PRECEDENCE: AttentionClass[] = ['failed_hook', 'divergence', 'unreachable'
 
 export const holdKey = (r: RepoResult): string => `${r.name}|${r.hold?.reason ?? ''}|${r.head ?? ''}`
 
-export const summarise = (results: readonly RepoResult[], opts: { dryRun: boolean; fetch: boolean }): SweepReport => {
+/**
+ * Quiet the linked-worktree branches still inside their window: clears their
+ * attention class (so they do not count towards the exit status) and returns
+ * them, with the first-seen map to persist. A repository's main checkout and
+ * any branch on a sync branch are never quiet.
+ */
+export const applyInFlight = (
+  results: readonly RepoResult[],
+  config: SyncConfig,
+  seen: Readonly<Record<string, string>>,
+  now: Date
+): { inFlight: InFlight[]; seen: Record<string, string> } => {
+  const inFlight: InFlight[] = []
+  const next: Record<string, string> = {}
+  for (const r of results) {
+    const hours = QUIET_HOURS[r.status]
+    if (hours === undefined || r.worktree_of === undefined || r.branch === null || config.branches.includes(r.branch)) {
+      continue
+    }
+    const key = flightKey(r)
+    const parsed = Date.parse(seen[key] ?? '')
+    const since = Number.isNaN(parsed) ? now.toISOString() : (seen[key] as string)
+    next[key] = since
+    const until = (Number.isNaN(parsed) ? now.getTime() : parsed) + hours * 3_600_000
+    if (now.getTime() >= until) continue
+    r.attention = null
+    inFlight.push({
+      name: r.name,
+      status: r.status,
+      detail: r.detail,
+      since,
+      quiet_until: new Date(until).toISOString(),
+      key
+    })
+  }
+  return { inFlight, seen: next }
+}
+
+export const summarise = (
+  results: readonly RepoResult[],
+  opts: { dryRun: boolean; fetch: boolean; now?: Date; inFlight?: InFlight[]; inFlightSeen?: Record<string, string> }
+): SweepReport => {
   const counts: Record<string, number> = {}
   for (const r of results) counts[r.status] = (counts[r.status] ?? 0) + 1
   const classes = new Set(results.map((r) => r.attention))
   const outcome = PRECEDENCE.find((c) => classes.has(c)) ?? 'level'
   return {
     schema: 1,
-    ran_at: new Date().toISOString(),
+    ran_at: (opts.now ?? new Date()).toISOString(),
     dry_run: opts.dryRun,
     fetched: opts.fetch,
     exit_code: EXIT_CODES[outcome],
@@ -369,6 +442,8 @@ export const summarise = (results: readonly RepoResult[], opts: { dryRun: boolea
             }
           ]
     ),
+    in_flight: opts.inFlight ?? [],
+    in_flight_seen: opts.inFlightSeen ?? {},
     dirty: results
       .filter((r) => r.dirty_count > 0)
       .map((r) => ({ name: r.name, count: r.dirty_count, files: r.dirty_files })),
@@ -387,16 +462,31 @@ export const sweepEstate = async (input: SweepOptions): Promise<SweepReport> => 
     safeRoots: [...input.safeRoots, ...worktreeOf.keys()]
   }
   const results: RepoResult[] = new Array<RepoResult>(repoPaths.length)
-  let next = 0
-  const worker = async (): Promise<void> => {
-    for (let i = next++; i < repoPaths.length; i = next++) {
-      results[i] = await sweepRepo(repoPaths[i] as string, opts)
+  // Main repositories first: a worktree is not fetched again, so it must be read after its main one was.
+  const order = repoPaths.map((_, i) => i)
+  const phase = async (indices: number[]): Promise<void> => {
+    let next = 0
+    const worker = async (): Promise<void> => {
+      for (let n = next++; n < indices.length; n = next++) {
+        const i = indices[n] as number
+        results[i] = await sweepRepo(repoPaths[i] as string, opts)
+      }
     }
+    await Promise.all(Array.from({ length: Math.max(1, opts.jobs) }, worker))
   }
-  await Promise.all(Array.from({ length: Math.max(1, opts.jobs) }, worker))
+  await phase(order.filter((i) => !worktreeOf.has(repoPaths[i] as string)))
+  await phase(order.filter((i) => worktreeOf.has(repoPaths[i] as string)))
   // A standing held push already reported for this head stays in `holds` but no longer wakes.
   for (const r of results) {
     if (r.status === 'held' && input.seenHolds?.has(holdKey(r))) r.attention = null
   }
-  return summarise(results, { dryRun: opts.dryRun, fetch: opts.fetch })
+  const now = (input.now ?? (() => new Date()))()
+  const flight = applyInFlight(results, input.config, input.inFlightSeen ?? {}, now)
+  return summarise(results, {
+    dryRun: opts.dryRun,
+    fetch: opts.fetch,
+    now,
+    inFlight: flight.inFlight,
+    inFlightSeen: flight.seen
+  })
 }

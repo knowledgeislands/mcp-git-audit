@@ -135,6 +135,34 @@ describe('runPrecheck on a scratch estate', () => {
     expect(JSON.parse(await fs.readFile(state, 'utf8')).items).toEqual({})
   })
 
+  it('keeps a linked-worktree branch quiet across runs, then wakes as new after 24 hours; the state is backward compatible', async () => {
+    const state = path.join(tmp, 'wt-state.json')
+    const out = path.join(tmp, 'wt-out.json')
+    const repo = await makeRepo('tools-flight')
+    const wt = path.join(tmp, 'tools-flight-wt')
+    await git(repo, 'worktree', 'add', '-q', '-b', 'wip', wt)
+    await git(wt, 'push', '-q', '-u', 'origin', 'wip')
+    await commit(wt, 'w.txt')
+    // an older state file, with no in_flight field, is read as it was
+    await fs.writeFile(state, JSON.stringify({ schema: 1, items: {} }))
+    const first = await call(args(state, out, '--dry-run'), '2026-12-11T10:00:00Z')
+    expect(first.code).toBe(3)
+    expect(first.out).toContain('1 in flight')
+    await expect(fs.stat(out)).rejects.toThrow()
+    const written = JSON.parse(await fs.readFile(state, 'utf8'))
+    expect(Object.values(written.in_flight)).toEqual(['2026-12-11T10:00:00.000Z'])
+    expect((await call(args(state, out, '--dry-run'), '2026-12-12T09:59:00Z')).code).toBe(3)
+    const due = await call(args(state, out, '--dry-run'), '2026-12-12T10:00:00Z')
+    expect(due.code).toBe(0)
+    const summary = JSON.parse(await fs.readFile(out, 'utf8'))
+    expect(summary.in_flight).toEqual([])
+    expect(summary.attention).toEqual([expect.objectContaining({ name: 'tools-flight:tools-flight-wt', why: 'new' })])
+    // the clock is kept, and the item then stands
+    expect(Object.values(JSON.parse(await fs.readFile(state, 'utf8')).in_flight)).toEqual(['2026-12-11T10:00:00.000Z'])
+    expect((await call(args(state, out, '--dry-run'), '2026-12-12T11:00:00Z')).code).toBe(3)
+    await git(repo, 'worktree', 'remove', '--force', wt)
+  })
+
   it('does not push on --dry-run but still wakes on a held push, once', async () => {
     const state = path.join(tmp, 'held-state.json')
     const out = path.join(tmp, 'held-out.json')

@@ -21,8 +21,10 @@ Options:
   --root <dir[:depth]>  replace the configured roots (repeatable; depth default 3)
   --repo <dir>       add one repository outright (repeatable)
   --hold <name=reason>  hold one repository's push for this run (repeatable)
-  --state <file>     remember held pushes already reported (repo+hold+head); a standing one
-                     stays in "holds" but wakes only once per new head. Not written on --dry-run.
+  --state <file>     remember held pushes already reported (repo+hold+head), and when each
+                     in-flight worktree branch was first seen. A standing hold stays in "holds"
+                     but wakes only once per new head. Not written on --dry-run (without it,
+                     in-flight "since" is always now).
   --jobs <n>         repositories handled at once (default 6)
   -h, --help         show this help
 
@@ -31,6 +33,12 @@ Exit status: 0 all level, 10 divergence, 11 failed hook or push, 12 held push
 1 internal error, 2 usage error. A hold with nothing unpushed is listed under
 "holds" only: it never wakes and never changes the exit status. Every linked
 worktree of each repository is swept too, found by git, at any depth.
+
+In flight: a linked-worktree branch (off the sync branch) that only diverges is
+quiet for 48 hours, and one with only unpushed commits for 24 hours, counted from
+when that state at that head was first seen (a new head restarts the clock). It is
+listed under "in_flight", never wakes and never changes the exit status; once the
+window passes it is a normal attention item. Main checkouts are never quiet.
 `
 
 export interface CliArgs {
@@ -129,6 +137,7 @@ export const formatSummary = (report: SweepReport): string => {
       .join(', ')}`
   ]
   for (const a of report.attention) lines.push(`  ${a.class}: ${a.name} (${a.status}) ${a.detail}`)
+  for (const f of report.in_flight) lines.push(`  in flight: ${f.name} (${f.status}) ${f.detail}, since ${f.since}`)
   for (const h of report.holds) {
     lines.push(`  hold: ${h.name} (${h.hold}) ${h.ahead} unpushed${h.ahead === 0 ? ', standing' : ''}`)
   }
@@ -136,22 +145,34 @@ export const formatSummary = (report: SweepReport): string => {
   return `${lines.join('\n')}\n`
 }
 
-/** Held-push keys already reported; a missing or unreadable file means none. */
-const readState = async (file: string | null): Promise<Set<string>> => {
-  if (file === null) return new Set()
+/** What the state file remembers: held-push keys reported, and in-flight first-seen times. */
+const readState = async (file: string | null): Promise<{ held: Set<string>; inFlight: Record<string, string> }> => {
+  const none = { held: new Set<string>(), inFlight: {} }
+  if (file === null) return none
   try {
-    const parsed = JSON.parse(await fs.readFile(file, 'utf8')) as { held?: unknown }
-    return new Set(Array.isArray(parsed.held) ? parsed.held.filter((k): k is string => typeof k === 'string') : [])
+    const parsed = JSON.parse(await fs.readFile(file, 'utf8')) as { held?: unknown; in_flight?: unknown }
+    const held = new Set(
+      Array.isArray(parsed.held) ? parsed.held.filter((k): k is string => typeof k === 'string') : []
+    )
+    return { held, inFlight: stringMap(parsed.in_flight) }
   } catch {
-    return new Set()
+    return none
   }
 }
+
+/** A string-to-string map from untrusted JSON; anything else is dropped. */
+export const stringMap = (value: unknown): Record<string, string> =>
+  value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? Object.fromEntries(Object.entries(value).filter((e): e is [string, string] => typeof e[1] === 'string'))
+    : {}
 
 /** Run the sweep as the command line does; returns the exit status. */
 export const run = async (
   argv: readonly string[],
   out: (s: string) => void,
-  err: (s: string) => void
+  err: (s: string) => void,
+  /** `inFlightSeen` seeds in-flight first-seen times when no --state is given (the precheck's own state); `now` is the clock. */
+  ctx: { now?: () => Date; inFlightSeen?: Record<string, string> } = {}
 ): Promise<number> => {
   let args: CliArgs
   try {
@@ -171,7 +192,9 @@ export const run = async (
     const repoPaths = await discoverRepos(roots, repos)
     const seen = await readState(args.state)
     const report = await sweepEstate({
-      seenHolds: seen,
+      seenHolds: seen.held,
+      inFlightSeen: args.state === null ? (ctx.inFlightSeen ?? {}) : seen.inFlight,
+      ...(ctx.now === undefined ? {} : { now: ctx.now }),
       config,
       repoPaths,
       safeRoots: [...roots.map((r) => r.path), ...repos].map(expandHome),
@@ -182,9 +205,12 @@ export const run = async (
       extraHolds: args.holds
     })
     if (args.state !== null && !args.dryRun) {
-      const keys = new Set([...seen, ...report.attention.flatMap((a) => (a.key === undefined ? [] : [a.key]))])
+      const keys = new Set([...seen.held, ...report.attention.flatMap((a) => (a.key === undefined ? [] : [a.key]))])
       await fs.mkdir(path.dirname(args.state), { recursive: true })
-      await fs.writeFile(args.state, `${JSON.stringify({ schema: 1, held: [...keys].sort() }, null, 2)}\n`)
+      await fs.writeFile(
+        args.state,
+        `${JSON.stringify({ schema: 1, held: [...keys].sort(), in_flight: report.in_flight_seen }, null, 2)}\n`
+      )
     }
     out(args.json ? `${JSON.stringify(report, null, 2)}\n` : formatSummary(report))
     return report.exit_code

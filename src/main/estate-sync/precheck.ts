@@ -1,6 +1,6 @@
 import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
-import { run } from './cli.js'
+import { run, stringMap } from './cli.js'
 import type { SweepReport } from './sweep.js'
 
 export const PRECHECK_USAGE = `Usage: estate-precheck --state <file> --out <file> [options] [estate-sync options]
@@ -21,7 +21,10 @@ Options:
   -h, --help              show this help
 Every other option goes to the sweep (--dry-run, --hold name=reason, --config,
 --root, --jobs ...). --json and --state are the wrapper's own: do not pass them on.
-The state file is the wrapper's, written on every run, --dry-run included.
+The state file is the wrapper's, written on every run, --dry-run included. It also
+remembers when each in-flight worktree branch was first seen: one that only diverges
+is quiet for 48 hours, one with unpushed commits for 24, then it wakes as new
+(a new head restarts the clock; main checkouts are never quiet).
 `
 
 export interface WakeItem {
@@ -43,18 +46,24 @@ export interface WakeSummary {
   /** New or reminder items first; standing ones follow, tagged. */
   attention: WakeItem[]
   dirty: string[]
+  /** Linked-worktree branches still inside their quiet window: information only, never a wake. */
+  in_flight: { name: string; status: string; detail: string; since: string; quiet_until: string }[]
   error?: string
 }
 
 interface PrecheckState {
   schema: 1
   items: Record<string, { first_seen: string; last_woken: string }>
+  /** In-flight worktree branches: key (repo|status|head) to when first seen. Absent in older files. */
+  in_flight?: Record<string, string>
 }
 
 const readState = async (file: string): Promise<PrecheckState> => {
   try {
     const parsed = JSON.parse(await fs.readFile(file, 'utf8')) as Partial<PrecheckState>
-    if (parsed.items !== null && typeof parsed.items === 'object') return { schema: 1, items: parsed.items }
+    if (parsed.items !== null && typeof parsed.items === 'object') {
+      return { schema: 1, items: parsed.items, in_flight: stringMap(parsed.in_flight) }
+    }
   } catch {
     // missing or unreadable: nothing reported yet
   }
@@ -87,7 +96,7 @@ export const decide = (
   })
   const wake = items.some((i) => i.why !== 'standing')
   const iso = now.toISOString()
-  const next: PrecheckState = { schema: 1, items: {} }
+  const next: PrecheckState = { schema: 1, items: {}, in_flight: report.in_flight_seen ?? {} }
   for (const i of items) {
     const before = state.items[i.key]
     next.items[i.key] = { first_seen: before?.first_seen ?? iso, last_woken: wake ? iso : (before?.last_woken ?? iso) }
@@ -103,7 +112,14 @@ export const decide = (
       outcome: report.outcome,
       counts: report.counts,
       attention: items,
-      dirty: report.dirty.map((d) => `${d.name} (${d.count})`)
+      dirty: report.dirty.map((d) => `${d.name} (${d.count})`),
+      in_flight: (report.in_flight ?? []).map(({ name, status, detail, since, quiet_until }) => ({
+        name,
+        status,
+        detail,
+        since,
+        quiet_until
+      }))
     },
     next
   }
@@ -181,6 +197,8 @@ export const runPrecheck = async (
   const holds = await readHolds(own.holdsFile)
   let sweepOut = ''
   let sweepErr = ''
+  const state = await readState(stateFile)
+  const at = now()
   const code = await run(
     ['--json', ...own.forward, ...holds.flatMap((h) => ['--hold', h])],
     (s) => {
@@ -188,10 +206,9 @@ export const runPrecheck = async (
     },
     (s) => {
       sweepErr += s
-    }
+    },
+    { now: () => at, inFlightSeen: state.in_flight ?? {} }
   )
-  const state = await readState(stateFile)
-  const at = now()
   let report: SweepReport | null = null
   if (code !== 1 && code !== 2) {
     try {
@@ -215,6 +232,7 @@ export const runPrecheck = async (
     const iso = at.toISOString()
     next = {
       schema: 1,
+      in_flight: state.in_flight ?? {},
       items: {
         [key]: {
           first_seen: before?.first_seen ?? iso,
@@ -231,6 +249,7 @@ export const runPrecheck = async (
       counts: {},
       attention: [{ key, name: 'estate-sync', status: 'script_error', class: 'script_error', detail: message, why }],
       dirty: [],
+      in_flight: [],
       error: message
     }
   } else {
@@ -240,7 +259,10 @@ export const runPrecheck = async (
   await fs.writeFile(stateFile, `${JSON.stringify(next, null, 2)}\n`)
   if (!summary.wake) {
     const n = summary.attention.length
-    out(`estate-precheck: quiet (${summary.outcome}${n > 0 ? `, ${n} standing item(s) already reported` : ''})\n`)
+    const f = summary.in_flight.length
+    out(
+      `estate-precheck: quiet (${summary.outcome}${n > 0 ? `, ${n} standing item(s) already reported` : ''}${f > 0 ? `, ${f} in flight` : ''})\n`
+    )
     return 3
   }
   await fs.mkdir(path.dirname(outFile), { recursive: true })

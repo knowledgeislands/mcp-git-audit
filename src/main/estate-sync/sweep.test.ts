@@ -5,7 +5,7 @@ import * as path from 'node:path'
 import { promisify } from 'node:util'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { type SyncConfig, syncConfigSchema } from './config.js'
-import { discoverRepos, EXIT_CODES, type SweepOptions, sweepEstate, sweepRepo } from './sweep.js'
+import { discoverRepos, EXIT_CODES, flightKey, type SweepOptions, sweepEstate, sweepRepo } from './sweep.js'
 
 const execFileP = promisify(execFile)
 const git = (cwd: string, ...args: string[]) =>
@@ -306,7 +306,7 @@ describe('sweepEstate', () => {
 })
 
 describe('linked worktrees', () => {
-  it('sweeps a linked worktree outside the walked depth and reports unpushed commits off the sync branch', async () => {
+  it('sweeps a linked worktree outside the walked depth; unpushed commits there are quiet for 24 hours, then attention', async () => {
     const { repo } = await make('wt-main')
     const deep = path.join(tmp, 'deep', 'er', 'than', 'the', 'walk', 'chrome')
     await fs.mkdir(path.dirname(deep), { recursive: true })
@@ -314,15 +314,81 @@ describe('linked worktrees', () => {
     await git(deep, 'push', '-q', '-u', 'origin', 'wayland/chrome')
     await commit(deep, 'wip.txt')
     await fs.writeFile(path.join(deep, 'dirty.txt'), 'x')
-    const report = await sweepEstate(opts({ repoPaths: [repo], dryRun: true }))
-    expect(report.repos.map((r) => r.name).sort()).toEqual(['wt-main', 'wt-main:chrome'])
-    expect(report.repos.find((r) => r.name === 'wt-main:chrome')).toMatchObject({
+    const t0 = new Date('2026-12-11T10:00:00Z')
+    const first = await sweepEstate(opts({ repoPaths: [repo], dryRun: true, now: () => t0 }))
+    expect(first.repos.map((r) => r.name).sort()).toEqual(['wt-main', 'wt-main:chrome'])
+    expect(first.repos.find((r) => r.name === 'wt-main:chrome')).toMatchObject({
       status: 'branch_unpushed',
-      attention: 'divergence',
+      attention: null,
       worktree_of: 'wt-main',
       dirty_count: 1
     })
+    expect(first.attention).toEqual([])
+    expect(first.exit_code).toBe(0)
+    expect(first.in_flight).toEqual([
+      expect.objectContaining({
+        name: 'wt-main:chrome',
+        status: 'branch_unpushed',
+        since: t0.toISOString(),
+        quiet_until: '2026-12-12T10:00:00.000Z'
+      })
+    ])
+    const seen = first.in_flight_seen
+    const at = (iso: string) => opts({ repoPaths: [repo], dryRun: true, inFlightSeen: seen, now: () => new Date(iso) })
+    const later = await sweepEstate(at('2026-12-12T09:59:00Z'))
+    expect(later.exit_code).toBe(0)
+    expect(later.in_flight[0]?.since).toBe(t0.toISOString())
+    const due = await sweepEstate(at('2026-12-12T10:00:00Z'))
+    expect(due.exit_code).toBe(10)
+    expect(due.in_flight).toEqual([])
+    expect(due.attention.map((a) => a.name)).toEqual(['wt-main:chrome'])
+    expect(due.in_flight_seen).toEqual(seen)
+    // a new head restarts the clock
+    await commit(deep, 'more.txt')
+    const moved = await sweepEstate(at('2026-12-12T11:00:00Z'))
+    expect(moved.exit_code).toBe(0)
+    expect(moved.in_flight[0]?.since).toBe('2026-12-12T11:00:00.000Z')
+  })
+
+  it('keeps a linked-worktree branch that only diverges quiet for 48 hours, then attention', async () => {
+    const { repo, bare } = await make('wt-div')
+    const wt = path.join(tmp, 'wt-div-side')
+    await git(repo, 'worktree', 'add', '-q', '-b', 'side', wt, 'origin/main')
+    await git(wt, 'push', '-q', '-u', 'origin', 'side')
+    await commit(wt, 'mine.txt')
+    const other = path.join(tmp, 'clones', 'wt-div-side')
+    await git(tmp, 'clone', '-q', '-b', 'side', bare, other)
+    await git(other, 'config', 'user.name', 'test')
+    await git(other, 'config', 'user.email', 'test@example.com')
+    await commit(other, 'theirs.txt')
+    await git(other, 'push', '-q', 'origin', 'side')
+    const t0 = new Date('2026-12-11T10:00:00Z')
+    const first = await sweepEstate(opts({ repoPaths: [repo], dryRun: true, now: () => t0 }))
+    expect(first.repos.find((r) => r.name === 'wt-div:wt-div-side')?.status).toBe('diverged')
+    expect(first.attention).toEqual([])
+    expect(first.in_flight.map((f) => f.status)).toEqual(['diverged'])
+    const seen = first.in_flight_seen
+    const at = (iso: string) => opts({ repoPaths: [repo], dryRun: true, inFlightSeen: seen, now: () => new Date(iso) })
+    expect((await sweepEstate(at('2026-12-13T09:59:00Z'))).exit_code).toBe(0)
+    const due = await sweepEstate(at('2026-12-13T10:00:00Z'))
+    expect(due.exit_code).toBe(10)
+    expect(due.attention[0]).toMatchObject({ name: 'wt-div:wt-div-side', status: 'diverged' })
+  })
+
+  it('never quiets a main checkout, whatever its branch', async () => {
+    const { repo } = await make('wt-mainline')
+    await git(repo, 'checkout', '-q', '-b', 'side')
+    await git(repo, 'push', '-q', '-u', 'origin', 'side')
+    await commit(repo, 'a.txt')
+    const report = await sweepEstate(opts({ repoPaths: [repo], dryRun: true }))
     expect(report.exit_code).toBe(10)
+    expect(report.in_flight).toEqual([])
+    expect(report.in_flight_seen).toEqual({})
+  })
+
+  it('keys an in-flight item by repository, status and head', () => {
+    expect(flightKey({ name: 'r:w', status: 'diverged', head: 'abc' })).toBe('r:w|diverged|abc')
+    expect(flightKey({ name: 'r:w', status: 'diverged', head: null })).toBe('r:w|diverged|')
   })
 
   it('does not sweep a worktree twice when the walk found it too, and holds go by the main name', async () => {
