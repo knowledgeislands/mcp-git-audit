@@ -26,6 +26,7 @@ export type RepoStatus =
   | 'detached'
   | 'no_remote'
   | 'local_only'
+  | 'skipped'
   | 'error'
 
 /** What wakes Hob Sol: the four classes the exit status tells apart. */
@@ -111,6 +112,14 @@ const tryGit = async (repo: string, args: string[]): Promise<string | null> => {
   }
 }
 
+const exists = async (p: string): Promise<boolean> => {
+  try {
+    return (await fs.stat(p)).isDirectory()
+  } catch {
+    return false
+  }
+}
+
 /** Sweep one repository: fetch, then fast-forward, push or report. */
 export const sweepRepo = async (repoPath: string, opts: SweepOptions): Promise<RepoResult> => {
   const mainPath = opts.worktreeOf?.get(repoPath)
@@ -137,6 +146,10 @@ export const sweepRepo = async (repoPath: string, opts: SweepOptions): Promise<R
     result.attention = ATTENTION[status] ?? null
     return result
   }
+  /** A linked worktree another session removed mid-sweep is skipped, never a failure. */
+  const vanished = async (message: string): Promise<boolean> =>
+    mainPath !== undefined && (!(await exists(repoPath)) || /not a git repository/i.test(message))
+  const skipVanished = (): RepoResult => finish('skipped', 'worktree vanished during sweep')
   try {
     const resolved = await resolveAgainstSafeRoots(repoPath, opts.safeRoots)
     if (
@@ -158,6 +171,7 @@ export const sweepRepo = async (repoPath: string, opts: SweepOptions): Promise<R
       try {
         await git(resolved, ['fetch'], true)
       } catch (err) {
+        if (await vanished(errMessage(err))) return skipVanished()
         return finish('fetch_failed', tail(errMessage(err)))
       }
     }
@@ -223,6 +237,7 @@ export const sweepRepo = async (repoPath: string, opts: SweepOptions): Promise<R
     result.ahead = 0
     return finish('pushed', `pushed ${pushed} commits`)
   } catch (err) {
+    if (await vanished(errMessage(err))) return skipVanished()
     return finish('error', errMessage(err))
   }
 }
@@ -244,14 +259,6 @@ export interface Worktrees {
   repoPaths: string[]
   /** Linked worktree path to its main repository's path. */
   worktreeOf: Map<string, string>
-}
-
-const exists = async (p: string): Promise<boolean> => {
-  try {
-    return (await fs.stat(p)).isDirectory()
-  } catch {
-    return false
-  }
 }
 
 /**

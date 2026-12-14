@@ -431,3 +431,27 @@ describe('standing holds', () => {
     expect(moved.exit_code).toBe(12)
   })
 })
+
+describe('worktree churn', () => {
+  it('skips a linked worktree that vanished or is no longer a repository, and still fails a broken real repository', async () => {
+    const { repo } = await make('wt-churn-main')
+    const gone = path.join(tmp, 'wt-churn-gone')
+    const hollow = path.join(tmp, 'wt-churn-hollow')
+    await fs.mkdir(hollow, { recursive: true })
+    const worktreeOf = new Map([
+      [gone, repo],
+      [hollow, repo]
+    ])
+    for (const wt of [gone, hollow]) {
+      const r = await sweepRepo(wt, opts({ worktreeOf, safeRoots: [tmp, wt] }))
+      expect(r).toMatchObject({ status: 'skipped', attention: null, detail: 'worktree vanished during sweep' })
+    }
+    // A present but broken real repository (no worktree) still fails as before.
+    const broken = path.join(tmp, 'wt-churn-broken')
+    await fs.mkdir(broken, { recursive: true })
+    const failed = await sweepRepo(broken, opts({ safeRoots: [tmp, broken] }))
+    expect(failed).toMatchObject({ status: 'error', attention: 'unreachable' })
+    const report = await sweepEstate(opts({ repoPaths: [repo] }))
+    expect(report.exit_code).toBe(0)
+  })
+})

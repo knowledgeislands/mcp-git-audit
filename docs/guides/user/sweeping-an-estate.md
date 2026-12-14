@@ -51,6 +51,8 @@ A hold with nothing unpushed is not an attention item: it is listed in the repor
 
 When several apply, the report's `outcome` and the status follow 11, 10, 13, 12; `attention[]` lists every one.
 
+A linked worktree that is missing, or no longer a Git repository, when the sweep reaches it is reported as `skipped` ("worktree vanished during sweep"): it carries no attention class and never changes the exit status. A present but broken real repository still reports `error` (13).
+
 ## Waking a person only when needed: the precheck
 
 `scripts/estate-precheck.ts` (`bun run ki:sync:precheck`) wraps the sweep for an automation's precheck. It runs the sweep for real, then decides whether a person is needed. An Orca precheck continues the run on exit 0 and skips it on any other exit, error or timeout, so the wrapper's status is inverted from the sweep's:
