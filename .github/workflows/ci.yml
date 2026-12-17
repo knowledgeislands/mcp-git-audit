@@ -14,8 +14,8 @@ jobs:
       - uses: jdx/mise-action@v4
       - run: bun install --frozen-lockfile
       - run: bun install --frozen-lockfile --cwd tooling/depcruise
-      # The released ki tag lives in .github/ki-version so that the
-      # update-ki-pin.yml receiver can propose its bump.
+      # The released ki tag lives in .github/ki-version; the local post-release
+      # script in tools-ki moves it after each release.
       - name: Read released KI pin
         run: |
           set -euo pipefail
