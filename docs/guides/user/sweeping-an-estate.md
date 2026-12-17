@@ -55,7 +55,7 @@ A linked worktree that is missing, or no longer a Git repository, when the sweep
 
 ## Waking a person only when needed: the precheck
 
-`scripts/estate-precheck.ts` (`bun run ki:sync:precheck`) wraps the sweep for an automation's precheck. It runs the sweep for real, then decides whether a person is needed. An Orca precheck continues the run on exit 0 and skips it on any other exit, error or timeout, so the wrapper's status is inverted from the sweep's:
+`scripts/estate-precheck.ts` (`bun run self:sync:precheck`) wraps the sweep for an automation's precheck. It runs the sweep for real, then decides whether a person is needed. An Orca precheck continues the run on exit 0 and skips it on any other exit, error or timeout, so the wrapper's status is inverted from the sweep's:
 
 | Status | Meaning |
 | --- | --- |
