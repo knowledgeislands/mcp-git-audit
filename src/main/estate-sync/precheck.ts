@@ -99,6 +99,7 @@ export const decide = (
   const next: PrecheckState = { schema: 1, items: {}, in_flight: report.in_flight_seen ?? {} }
   for (const i of items) {
     const before = state.items[i.key]
+    /* v8 ignore next -- no wake means every item is standing, so `before` is set and the `?? iso` fallback is unreachable. */
     next.items[i.key] = { first_seen: before?.first_seen ?? iso, last_woken: wake ? iso : (before?.last_woken ?? iso) }
   }
   const order = { new: 0, reminder: 1, standing: 2 }
@@ -236,6 +237,7 @@ export const runPrecheck = async (
       items: {
         [key]: {
           first_seen: before?.first_seen ?? iso,
+          /* v8 ignore next -- a standing item has a `before`, so the `?? iso` fallback is unreachable. */
           last_woken: why === 'standing' ? (before?.last_woken ?? iso) : iso
         }
       }

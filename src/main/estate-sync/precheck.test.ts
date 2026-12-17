@@ -5,7 +5,7 @@ import * as path from 'node:path'
 import { promisify } from 'node:util'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { decide, itemKey, PRECHECK_USAGE, runPrecheck } from './precheck.js'
-import { type RepoResult, summarise } from './sweep.js'
+import { type RepoResult, type SweepReport, summarise } from './sweep.js'
 
 const execFileP = promisify(execFile)
 const git = (cwd: string, ...args: string[]) =>
@@ -93,7 +93,8 @@ const call = async (argv: string[], at?: string) => {
   return { code, out, err }
 }
 
-describe('runPrecheck on a scratch estate', () => {
+// Real git across a scratch estate: the 5 s default is too tight on a loaded machine.
+describe('runPrecheck on a scratch estate', { timeout: 30_000 }, () => {
   it('stays quiet on a level estate and writes no summary', async () => {
     const state = path.join(tmp, 'level-state.json')
     const out = path.join(tmp, 'level-out.json')
@@ -193,7 +194,9 @@ describe('runPrecheck on a scratch estate', () => {
   it('wakes once a day when the sweep itself cannot run', async () => {
     const state = path.join(tmp, 'err-state.json')
     const out = path.join(tmp, 'err-out.json')
-    const bad = ['--state', state, '--out', out, '--config', path.join(tmp, 'missing.json')]
+    const bad = ['--state', state, '--out', out, '--reminder-hours', '24', '--config', path.join(tmp, 'missing.json')]
+    // a state file without items is read as empty
+    await fs.writeFile(state, JSON.stringify({ schema: 1 }))
     expect((await call(bad, '2026-12-11T10:00:00Z')).code).toBe(0)
     const summary = JSON.parse(await fs.readFile(out, 'utf8'))
     expect(summary).toMatchObject({ outcome: 'script_error', sweep_exit_code: 1 })
@@ -240,5 +243,24 @@ describe('decide', () => {
     const { summary, next } = decide(report, state, new Date('2026-12-11T10:00:00Z'), 86_400_000)
     expect(summary.wake).toBe(false)
     expect(next.items[key]).toEqual(state.items[key])
+  })
+  it('reads a report without in-flight fields, keys an item with no repository row by name alone, and lists in-flight items', () => {
+    const base = summarise([repo('r', 'diverged', 'h1')], { dryRun: false, fetch: true })
+    const bare = { ...base, repos: [], in_flight: undefined, in_flight_seen: undefined } as unknown as SweepReport
+    const { summary, next } = decide(bare, { schema: 1, items: {} }, new Date('2026-12-11T10:00:00Z'), 86_400_000)
+    expect(summary).toMatchObject({ wake: true, in_flight: [] })
+    expect(Object.keys(next.items)).toEqual([itemKey('r', 'diverged', null)])
+    expect(next.in_flight).toEqual({})
+    const flight = { name: 'r:w', status: 'diverged', detail: 'd', since: 's', quiet_until: 'q', key: 'k' } as const
+    const listed = decide(
+      { ...base, in_flight: [flight], dirty: [{ name: 'r', count: 2, files: [] }] },
+      { schema: 1, items: {} },
+      new Date(),
+      86_400_000
+    )
+    expect(listed.summary.in_flight).toEqual([
+      { name: 'r:w', status: 'diverged', detail: 'd', since: 's', quiet_until: 'q' }
+    ])
+    expect(listed.summary.dirty).toEqual(['r (2)'])
   })
 })

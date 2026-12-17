@@ -5,7 +5,17 @@ import * as path from 'node:path'
 import { promisify } from 'node:util'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { type SyncConfig, syncConfigSchema } from './config.js'
-import { discoverRepos, EXIT_CODES, flightKey, type SweepOptions, sweepEstate, sweepRepo } from './sweep.js'
+import {
+  discoverRepos,
+  EXIT_CODES,
+  flightKey,
+  holdKey,
+  type RepoResult,
+  type SweepOptions,
+  sweepEstate,
+  sweepRepo,
+  withWorktrees
+} from './sweep.js'
 
 const execFileP = promisify(execFile)
 const git = (cwd: string, ...args: string[]) =>
@@ -83,7 +93,8 @@ afterAll(async () => {
   await fs.rm(tmp, { recursive: true, force: true })
 })
 
-describe('sweepRepo', () => {
+// The suites that drive real git take 30 s: the 5 s default is too tight on a loaded machine.
+describe('sweepRepo', { timeout: 30_000 }, () => {
   it('reports a level repository and names its dirty files, at most ten', async () => {
     const { repo } = await make('level')
     for (let i = 0; i < 12; i++) await fs.writeFile(path.join(repo, `new-${i}.txt`), 'x')
@@ -265,7 +276,7 @@ describe('discoverRepos', () => {
   })
 })
 
-describe('sweepEstate', () => {
+describe('sweepEstate', { timeout: 30_000 }, () => {
   it('walks every repository and exits 0 when all are level', async () => {
     const a = await make('est-a')
     const b = await make('est-b')
@@ -305,7 +316,7 @@ describe('sweepEstate', () => {
   })
 })
 
-describe('linked worktrees', () => {
+describe('linked worktrees', { timeout: 30_000 }, () => {
   it('sweeps a linked worktree outside the walked depth; unpushed commits there are quiet for 24 hours, then attention', async () => {
     const { repo } = await make('wt-main')
     const deep = path.join(tmp, 'deep', 'er', 'than', 'the', 'walk', 'chrome')
@@ -401,7 +412,7 @@ describe('linked worktrees', () => {
   })
 })
 
-describe('standing holds', () => {
+describe('standing holds', { timeout: 30_000 }, () => {
   it('lists a hold with nothing unpushed under holds, never in attention, and leaves the exit status alone', async () => {
     const { repo } = await make('apps-standing')
     const report = await sweepEstate(opts({ repoPaths: [repo] }))
@@ -432,7 +443,7 @@ describe('standing holds', () => {
   })
 })
 
-describe('worktree churn', () => {
+describe('worktree churn', { timeout: 30_000 }, () => {
   it('skips a linked worktree that vanished or is no longer a repository, and still fails a broken real repository', async () => {
     const { repo } = await make('wt-churn-main')
     const gone = path.join(tmp, 'wt-churn-gone')
@@ -453,5 +464,33 @@ describe('worktree churn', () => {
     expect(failed).toMatchObject({ status: 'error', attention: 'unreachable' })
     const report = await sweepEstate(opts({ repoPaths: [repo] }))
     expect(report.exit_code).toBe(0)
+  })
+
+  it('keeps a missing path or a plain folder as itself, and attributes a lone linked worktree to its main', async () => {
+    const missing = path.join(tmp, 'wt-list-missing')
+    const plain = path.join(tmp, 'wt-list-plain')
+    await fs.mkdir(plain, { recursive: true })
+    const bare = await withWorktrees([missing, plain])
+    expect(bare.repoPaths).toEqual([missing, plain].sort())
+    expect(bare.worktreeOf.size).toBe(0)
+    const { repo } = await make('wt-list-main')
+    const wt = path.join(tmp, 'wt-list-linked')
+    await git(repo, 'worktree', 'add', '-q', '-b', 'linked', wt)
+    // a locked worktree whose folder is gone is listed, not prunable, and skipped
+    const lost = path.join(tmp, 'wt-list-lost')
+    await git(repo, 'worktree', 'add', '-q', '-b', 'lost', lost)
+    await git(repo, 'worktree', 'lock', lost)
+    await fs.rm(lost, { recursive: true, force: true })
+    const lone = await withWorktrees([wt])
+    expect(lone.repoPaths).toEqual([wt])
+    expect(await fs.realpath(lone.worktreeOf.get(wt) as string)).toBe(await fs.realpath(repo))
+    const both = await withWorktrees([repo])
+    expect(both.repoPaths.map((p) => path.basename(p)).sort()).toEqual(['wt-list-linked', 'wt-list-main'])
+  })
+
+  it('keys a held push by repository, hold reason and head, empty where absent', () => {
+    const r = { name: 'r', head: null } as RepoResult
+    expect(holdKey(r)).toBe('r||')
+    expect(holdKey({ ...r, head: 'abc', hold: { match: 'r', reason: 'why' } } as RepoResult)).toBe('r|why|abc')
   })
 })

@@ -171,6 +171,7 @@ export const sweepRepo = async (repoPath: string, opts: SweepOptions): Promise<R
       try {
         await git(resolved, ['fetch'], true)
       } catch (err) {
+        /* v8 ignore next -- a worktree removed between its status and its fetch: a race the catch-all below shares, and its test covers. */
         if (await vanished(errMessage(err))) return skipVanished()
         return finish('fetch_failed', tail(errMessage(err)))
       }

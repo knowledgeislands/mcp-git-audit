@@ -205,7 +205,10 @@ export const run = async (
       extraHolds: args.holds
     })
     if (args.state !== null && !args.dryRun) {
-      const keys = new Set([...seen.held, ...report.attention.flatMap((a) => (a.key === undefined ? [] : [a.key]))])
+      const keys = new Set([
+        ...seen.held,
+        ...report.attention.map((a) => a.key).filter((k): k is string => k !== undefined)
+      ])
       await fs.mkdir(path.dirname(args.state), { recursive: true })
       await fs.writeFile(
         args.state,

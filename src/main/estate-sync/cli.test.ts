@@ -198,6 +198,23 @@ describe('run', () => {
     ])
     expect(one.out).toContain('dry run')
   })
+  it('remembers reported held pushes in --state, never on a dry run, and reads a bad state as empty', async () => {
+    const state = path.join(tmp, 'state', 'held.json')
+    const base = ['--config', configFile, '--registry', registry, '--no-fetch', '--hold', 'tools-level=wait']
+    expect((await capture([...base, '--state', state, '--dry-run'])).code).toBe(12)
+    await expect(fs.stat(state)).rejects.toThrow()
+    // an unreadable state is read as empty; a real run writes the held key
+    expect((await capture([...base, '--state', state])).code).toBe(12)
+    const written = JSON.parse(await fs.readFile(state, 'utf8'))
+    expect(written.held).toEqual([expect.stringMatching(/^apps-site\|a push deploys a site\|/)])
+    // already reported: no wake; non-string keys and a non-list are dropped
+    await fs.writeFile(state, JSON.stringify({ held: [...written.held, 3], in_flight: {} }))
+    const seen = await capture([...base, '--state', state])
+    expect(seen.code).toBe(0)
+    expect(JSON.parse(await fs.readFile(state, 'utf8')).held).toEqual(written.held)
+    await fs.writeFile(state, JSON.stringify({ held: 'apps-site' }))
+    expect((await capture([...base, '--state', state])).code).toBe(12)
+  })
 })
 
 describe('formatSummary', () => {
@@ -220,9 +237,16 @@ describe('formatSummary', () => {
             detail: 'd'
           }
         ],
-        { dryRun: false, fetch: true }
+        {
+          dryRun: false,
+          fetch: true,
+          inFlight: [
+            { name: 'b:w', status: 'diverged', detail: 'd', since: '2026-12-11T10:00:00Z', quiet_until: 'q', key: 'k' }
+          ]
+        }
       )
     )
+    expect(text).toContain('in flight: b:w (diverged) d, since 2026-12-11T10:00:00Z')
     expect(text).toContain('divergence: a (diverged) d')
     expect(text).toContain('dirty: a 2 file(s)')
   })
