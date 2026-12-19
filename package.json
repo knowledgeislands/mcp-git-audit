@@ -21,7 +21,7 @@
     "knip": "^6.51.1",
     "lint-staged": "^17.6.3",
     "mcporter": "^0.17.1",
-    "rumdl": "^0.3.10",
+    "rumdl": "^0.3.11",
     "syncpack": "^15.4.0",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"
