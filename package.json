@@ -7,17 +7,17 @@
     "mcp-git-audit": "dist/mcp-server/index.js"
   },
   "dependencies": {
-    "@modelcontextprotocol/server": "2.4.0",
+    "@modelcontextprotocol/server": "2.5.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.10",
     "@commitlint/cli": "^21.3.0",
     "@commitlint/config-conventional": "^21.3.0",
-    "@modelcontextprotocol/client": "2.4.0",
+    "@modelcontextprotocol/client": "2.5.0",
     "@types/node": "^26.6.11",
     "@vitest/coverage-v8": "^5.1.2",
-    "dependency-cruiser": "^18.9.0",
+    "dependency-cruiser": "^18.9.1",
     "knip": "^6.53.0",
     "lint-staged": "^17.7.0",
     "mcporter": "^0.17.2",
