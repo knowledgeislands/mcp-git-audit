@@ -13,10 +13,26 @@ if [ -n "$missing" ]; then
   echo "pre-commit: do not bypass with --no-verify; a gate that cannot run is unknown, not a pass." >&2
   exit 1
 fi
+if ! command -v bun >/dev/null 2>&1; then
+  echo "pre-commit: the commit gate cannot run; not on PATH: bun" >&2
+  echo "pre-commit: install it, then commit again." >&2
+  echo "pre-commit: do not bypass with --no-verify; a gate that cannot run is unknown, not a pass." >&2
+  exit 1
+fi
 PATH="$root/node_modules/.bin:$PATH"
 export PATH
 lint-staged --quiet --no-stash || exit 1
 syncpack format --check || exit 1
+# No history in documents (ki-authoring 4.9): refuse a decision tag with its option letter or a dated decision on an added line of a document.
+provenance="$(git rev-parse --show-toplevel)/skills/keystone/ki-authoring/scripts/provenance-added-lines.ts"
+[ -f "$provenance" ] || provenance="${XDG_DATA_HOME:-${HOME:-}/.local/share}/ki/backpacks/knowledgeislands/ki-agent-backpack/skills/keystone/ki-authoring/scripts/provenance-added-lines.ts"
+if [ ! -f "$provenance" ]; then
+  echo "pre-commit: the no-history check cannot run; provenance-added-lines.ts is in neither the repository nor the installed backpack" >&2
+  echo "pre-commit: install the knowledgeislands/ki-agent-backpack backpack, then commit again." >&2
+  echo "pre-commit: do not bypass with --no-verify; a gate that cannot run is unknown, not a pass." >&2
+  exit 1
+fi
+bun "$provenance" || exit 1
 # Private material never lands in a public repository (ki-repo HOOK-7). Where .ki.toml declares visibility = "public",
 # refuse a report, an earlier copy of a work package and a name from another territory's private list. Only the Cairn
 # store that Cairn's config.toml names holds the lists, as roster/territories/<code>/private-names.txt, never this repository.
