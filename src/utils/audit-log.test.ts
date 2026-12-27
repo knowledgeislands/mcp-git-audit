@@ -27,7 +27,9 @@ describe('appendAuditEvent / withAuditLog (mcp-git-audit)', () => {
     await fs.rm(tmpDir, { recursive: true, force: true })
   })
 
-  const flushAsync = () => new Promise((r) => setTimeout(r, 20))
+  // Appends are fire-and-forget; await the module's own queue rather than a
+  // wall-clock sleep, which loses the race on a loaded host.
+  const flushAsync = async () => (await import('./audit-log.js')).drainAuditLog()
 
   // Default mode is `writes`, but this server has only read-level tools today —
   // so the default scope produces zero output for them. Effectively logging-off
@@ -217,7 +219,7 @@ describe('appendAuditEvent / withAuditLog (mcp-git-audit)', () => {
       })
     )
     await wrapped({})
-    await new Promise((r) => setTimeout(r, 30))
+    await flushAsync()
 
     // Append happens first (to the live log), then rotation renames live -> .1.
     // The prior .1 was shifted to .2; the oversized-plus-new-event live log became .1.
@@ -241,7 +243,7 @@ describe('appendAuditEvent / withAuditLog (mcp-git-audit)', () => {
       })
     )
     await wrapped({})
-    await new Promise((r) => setTimeout(r, 30))
+    await flushAsync()
 
     // keep=0: rotation removes the oversized live log outright (no .1 kept).
     await expect(fs.access(`${logPath}.1`)).rejects.toThrow()
@@ -257,7 +259,7 @@ describe('appendAuditEvent / withAuditLog (mcp-git-audit)', () => {
       content: [{ type: 'text', text: 'ok' }]
     }))
     await wrapped({})
-    await new Promise((r) => setTimeout(r, 30))
+    await flushAsync()
 
     // No rotation: original line is retained and the new event is appended.
     await expect(fs.access(`${logPath}.1`)).rejects.toThrow()
@@ -298,7 +300,7 @@ describe('appendAuditEvent / withAuditLog (mcp-git-audit)', () => {
       })
     )
     await expect(wrapped({})).resolves.toBeDefined()
-    await new Promise((r) => setTimeout(r, 30))
+    await flushAsync()
 
     expect(errSpy).toHaveBeenCalledWith(expect.stringContaining('[audit-log] rotation failed'))
     errSpy.mockRestore()
