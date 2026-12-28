@@ -7,23 +7,23 @@
     "mcp-git-audit": "dist/mcp-server/index.js"
   },
   "dependencies": {
-    "@modelcontextprotocol/server": "2.5.0",
+    "@modelcontextprotocol/server": "2.6.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.11",
     "@commitlint/cli": "^21.3.0",
     "@commitlint/config-conventional": "^21.3.0",
-    "@modelcontextprotocol/client": "2.5.0",
+    "@modelcontextprotocol/client": "2.6.0",
     "@types/node": "^26.6.12",
     "@vitest/coverage-v8": "^5.1.2",
     "dependency-cruiser": "^18.9.1",
-    "knip": "^6.56.0",
-    "lint-staged": "^17.7.0",
+    "knip": "^6.57.0",
+    "lint-staged": "^17.7.1",
     "mcporter": "^0.18.0",
-    "rumdl": "^0.4.1",
-    "syncpack": "^15.5.0",
-    "typescript": "^7.0.2",
+    "rumdl": "^0.4.3",
+    "syncpack": "^15.6.0",
+    "typescript": "^7.1.2",
     "vitest": "^5.1.2"
   },
   "engines": {
@@ -84,7 +84,7 @@
     ]
   },
   "main": "dist/mcp-server/index.js",
-  "packageManager": "bun@1.4.5",
+  "packageManager": "bun@1.5.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/knowledgeislands/mcp-git-audit.git"
