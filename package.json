@@ -20,7 +20,7 @@
     "dependency-cruiser": "^18.9.1",
     "knip": "^6.57.0",
     "lint-staged": "^17.7.1",
-    "mcporter": "^0.18.0",
+    "mcporter": "^0.18.1",
     "rumdl": "^0.4.3",
     "syncpack": "^15.6.0",
     "typescript": "^7.1.2",
