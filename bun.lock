@@ -18,7 +18,7 @@
         "dependency-cruiser": "^18.9.1",
         "knip": "^6.57.0",
         "lint-staged": "^17.7.1",
-        "mcporter": "^0.18.1",
+        "mcporter": "^0.19.0",
         "rumdl": "^0.4.3",
         "syncpack": "^15.6.0",
         "typescript": "^7.1.2",
@@ -505,7 +505,7 @@
 
     "magicast": ["magicast@0.5.5", "", { "dependencies": { "@babel/parser": "^7.29.7", "@babel/types": "^7.29.7", "source-map-js": "^1.2.1" } }, "sha512-UicdXN8zQ3JHlxVq+28afMXPr1z7WNY6+7EJnzTdQWkTAlMLF5fNCCKxJHBQwGaNGR11581EiQmQzx73+MvszA=="],
 
-    "mcporter": ["mcporter@0.18.1", "", { "dependencies": { "@iarna/toml": "^2.2.5", "@modelcontextprotocol/client": "^2.6.0", "@modelcontextprotocol/server": "^2.6.0", "acorn": "^8.19.2", "commander": "^15.1.0", "jose": "^6.3.1", "jsonc-parser": "^3.3.1", "ora": "^10.0.0", "rolldown": "1.5.1", "zod": "^4.6.7" }, "bin": { "mcporter": "dist/cli.js" } }, "sha512-Olx3TTfGk8T5hnS3BELCgQz9B5UAGbDBeesu78v1ujf3Gic1rW9xmr5Su2uBiyKD4zBW6n9UJmAl9qMRz5832Q=="],
+    "mcporter": ["mcporter@0.19.0", "", { "dependencies": { "@iarna/toml": "^2.2.5", "@modelcontextprotocol/client": "^2.6.0", "@modelcontextprotocol/server": "^2.6.0", "acorn": "^8.19.2", "commander": "^15.1.0", "jose": "^6.3.1", "jsonc-parser": "^3.3.1", "ora": "^10.0.0", "rolldown": "1.5.1", "zod": "^4.6.7" }, "bin": { "mcporter": "dist/cli.js" } }, "sha512-AKnCKqCpB5MuxCSrIJFW59NhpU38kSxFTyXXwwVkUB4SQD/5jZvn3c5It8tyzAkaKjF8u4HL8M25VEGrn8J4PQ=="],
 
     "mimic-function": ["mimic-function@5.0.1", "", {}, "sha512-VP79XUPxV2CigYP3jWwAUFSku2aKqBH7uTAapFWCBqutsbmDo96KY5o8uh6U+/YSIn5OxJnXp73beVkpqMIGhA=="],
 
